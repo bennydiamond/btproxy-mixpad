@@ -11,6 +11,10 @@
 // key, and see that it exists, but cannot read it.
 var KEY_FILE = '/etc/btproxy.key';
 var INIT = '/etc/init.d/btproxy';
+// The service writes the proxy's status here every 5 s (-status-file), and removes it when the proxy stops.
+var STATUS_FILE = '/var/run/btproxy-status.json';
+// A status older than this, by the page's clock, belongs to a proxy that hung or was killed.
+var STATUS_STALE = 20000;
 
 var callServiceList = rpc.declare({
 	object: 'service',
@@ -30,19 +34,34 @@ function newKey() {
 	return btoa(String.fromCharCode.apply(null, bytes));
 }
 
+// The proxy's status file, or null when there is none or it does not parse: an older proxy writes none.
+function parseStatus(r) {
+	if (!r || r.code !== 0)
+		return null;
+	try {
+		var st = JSON.parse(r.stdout);
+		return Array.isArray(st.status) ? st : null;
+	}
+	catch (e) {
+		return null;
+	}
+}
+
 function loadStatus() {
 	return Promise.all([
 		callServiceList('btproxy'),
 		callServiceList('bluetoothd'),
 		fs.exec(INIT, ['enabled']),
 		fs.stat(KEY_FILE).catch(function() { return null; }),
-		fs.exec('/sbin/logread', ['-e', 'btproxy'])
+		fs.exec('/sbin/logread', ['-e', 'btproxy']),
+		fs.exec('/bin/cat', [STATUS_FILE]).catch(function() { return null; })
 	]).then(function(r) {
 		return {
 			running: isRunning(r[0], 'btproxy'),
 			bluetoothd: isRunning(r[1], 'bluetoothd'),
 			enabled: r[2].code === 0,
 			keySet: r[3] != null,
+			proxy: parseStatus(r[5]),
 			log: (r[4].stdout || '').split('\n').filter(function(l) { return l.indexOf('btproxy[') >= 0; }).slice(-40).join('\n')
 		};
 	});
@@ -132,10 +151,14 @@ return view.extend({
 				E('td', { 'class': 'td left' }, value)
 			]);
 		};
+		var proxy = s.running ? _('Running') : _('Stopped');
+		var version = s.running && s.proxy && s.proxy.status.filter(function(kv) { return kv.key === 'Version'; })[0];
+		if (version)
+			proxy = _('Running, version %s').format(version.value);
 		var rows = [
-			row(_('Proxy'), s.running ? _('Running') : _('Stopped')),
+			row(_('Proxy'), proxy),
 			row(_('Start at boot'), s.enabled ? _('Yes') : _('No'))
-		];
+		].concat(this.renderProxy(s, row));
 		// The kernel backend does without it, so a stopped one is only news on the bluez backend.
 		if (s.bluetoothd || uci.get('btproxy', 'main', 'backend') === 'bluez')
 			rows.push(row(_('Bluetooth daemon'), s.bluetoothd ? _('Running') : _('Stopped')));
@@ -165,6 +188,23 @@ return view.extend({
 			E('p', s.keySet ? _('Encryption is on: a key is set.') : _('Encryption is off: anyone on the network can use the proxy.')),
 			E('p', {}, buttons)
 		];
+	},
+
+	// The proxy's own figures, while it runs. The router's clock may differ from the browser's, so the status is
+	// stale when its time stops changing, not when it is old.
+	renderProxy: function(s, row) {
+		if (!s.running || !s.proxy)
+			return [];
+		var now = Date.now();
+		if (!this.seen || this.seen.updated !== s.proxy.updated)
+			this.seen = { updated: s.proxy.updated, at: now };
+		if (now - this.seen.at > STATUS_STALE)
+			return [row(_('Status'), _('Not updating: the proxy may be hung. Restart it.'))];
+		return s.proxy.status.filter(function(kv) {
+			return kv.key !== 'Version' && kv.key !== 'Process';
+		}).map(function(kv) {
+			return row(kv.key, kv.value);
+		});
 	},
 
 	refresh: function() {

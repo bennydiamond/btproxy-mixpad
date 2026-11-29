@@ -95,7 +95,14 @@ run 'pidof btproxy >/dev/null' || fail "not running after the upgrade"
 run 'logread | grep "btproxy started" | tail -1 | grep -qv version=0.0.1' || fail "older build still running"
 run '/etc/init.d/btproxy enabled' || fail "upgrade disabled the service"
 
+# The service writes the status for the LuCI page, and it goes when the proxy stops.
+[ "$(run 'jsonfilter -i /var/run/btproxy-status.json -e "@.status[0].key"')" = Version ] ||
+	fail "no status file: $(run 'cat /var/run/btproxy-status.json')"
+run 'jsonfilter -i /var/run/btproxy-status.json -e "@.scan_failed"' | grep -q false || fail "status file without the figures"
+
 run '/etc/init.d/btproxy stop; /etc/init.d/btproxy disable'
+sleep 2
+if run 'test -e /var/run/btproxy-status.json'; then fail "status file left after stop"; fi
 pkg_install "$oldpkg" >/dev/null 2>&1 || true # downgrades are refused by some versions; only the next line matters
 pkg_install "$newpkg" >/dev/null 2>&1 || true
 sleep 2
@@ -128,6 +135,8 @@ access file /etc/btproxy.key list true
 access file "/etc/init.d/btproxy restart" exec true
 access file "/etc/init.d/btproxy enabled" exec true
 access file "/sbin/logread -e btproxy" exec true
+access file "/bin/cat /var/run/btproxy-status.json" exec true
+access file "/bin/cat /etc/btproxy.key" exec false
 access file /bin/sh exec false
 access file /etc/shadow read false
 access uci btproxy write true
