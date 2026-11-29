@@ -213,6 +213,20 @@ func installService(args []string, user *windows.SID, from string) (string, erro
 		return "", elevated(err)
 	}
 	defer s.Close()
+	msg, err := setUpService(s, exe, user)
+	if err != nil {
+		// Half installed, the tray would take it for the service and install would find it there.
+		firewallRule(exe, false)
+		if derr := s.Delete(); derr != nil {
+			err = fmt.Errorf("%w (and removing it again: %v)", err, derr)
+		}
+		return "", err
+	}
+	return msg, nil
+}
+
+// setUpService finishes installing s and starts it.
+func setUpService(s *mgr.Service, exe string, user *windows.SID) (string, error) {
 	if err := grantControl(s.Handle, user); err != nil {
 		return "", fmt.Errorf("let %s control the service: %w", user, err)
 	}
@@ -234,7 +248,7 @@ func installService(args []string, user *windows.SID, from string) (string, erro
 		msg += "\nNo firewall rule (" + err.Error() + "): allow TCP 6053 and UDP 5353 in by hand."
 	}
 	if err := s.Start(); err != nil {
-		return "", fmt.Errorf("installed, but did not start: %w", err)
+		return "", fmt.Errorf("start the service: %w", err)
 	}
 	return msg, nil
 }
@@ -267,7 +281,7 @@ func uninstallService(back string) (string, error) {
 	if cfgErr == nil {
 		exe := servicePath(cfg.BinaryPathName)
 		firewallRule(exe, false)
-		if strings.EqualFold(filepath.Dir(exe), programDir()) {
+		if strings.EqualFold(filepath.Clean(exe), serviceExe()) {
 			os.Remove(exe) // fails while the stopped service's process is still exiting; install replaces it
 			os.Remove(programDir())
 		}
@@ -333,6 +347,9 @@ func programDir() string {
 	return filepath.Join(d, "btproxy")
 }
 
+// serviceExe is the service's copy of btproxy.exe, named so that uninstall removes only what install made.
+func serviceExe() string { return filepath.Join(programDir(), "btproxy-service.exe") }
+
 // installExe copies this executable to programDir, which only administrators may change, and returns the copy:
 // the service runs as SYSTEM, and the downloaded one is usually where the user, and whatever runs as the user,
 // may replace it. It replaces an earlier copy, so installing again updates the service.
@@ -341,7 +358,7 @@ func installExe() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	to := filepath.Join(programDir(), "btproxy.exe")
+	to := serviceExe()
 	if strings.EqualFold(filepath.Clean(exe), to) {
 		return to, nil
 	}
@@ -393,6 +410,14 @@ func checkAdminOwned(path string) error {
 	if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		return fmt.Errorf("%s is a link: remove it and install again", path)
 	}
+	// A hard link to a system file has that file's owner.
+	if !fi.IsDir() {
+		if n, err := linkCount(path); err != nil {
+			return err
+		} else if n > 1 {
+			return fmt.Errorf("%s has %d hard links: remove it and install again", path, n)
+		}
+	}
 	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
 	if err != nil {
 		return err
@@ -405,6 +430,22 @@ func checkAdminOwned(path string) error {
 		return fmt.Errorf("%s belongs to %s, not to administrators: remove it and install again", path, owner)
 	}
 	return nil
+}
+
+// linkCount is the number of hard links to a file.
+func linkCount(path string) (uint32, error) {
+	h, err := windows.CreateFile(windows.StringToUTF16Ptr(path), 0,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING,
+		windows.FILE_FLAG_OPEN_REPARSE_POINT|windows.FILE_FLAG_BACKUP_SEMANTICS, 0)
+	if err != nil {
+		return 0, err
+	}
+	defer windows.CloseHandle(h)
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		return 0, err
+	}
+	return info.NumberOfLinks, nil
 }
 
 // protectDir gives a directory to administrators and limits it, and what is created in it, to SYSTEM and

@@ -67,8 +67,9 @@ func makeConfigDir(path string) error { return os.MkdirAll(filepath.Dir(path), 0
 
 // protectFile gives a file a DACL for this process's user and SYSTEM only, not inherited from its directory:
 // Windows ignores the mode os.OpenFile is given. The user, not the owner: a file an elevated btproxy creates
-// (uninstalling the service) belongs to administrators, which the user's own btproxy is not. The service's files keep what %ProgramData%\btproxy gives them
-// (SYSTEM, administrators, and reading for the user who controls it), which install set.
+// (uninstalling the service) belongs to administrators, which the user's own btproxy is not. The service's
+// files keep what %ProgramData%\btproxy gives them (SYSTEM, administrators, and reading for the user who
+// controls it), which install set.
 func protectFile(path string) error {
 	if inService {
 		return nil

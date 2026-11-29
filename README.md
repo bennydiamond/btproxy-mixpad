@@ -481,8 +481,9 @@ in the settings file.
 - Service `btproxy` ("btproxy Bluetooth proxy"), LocalSystem, automatic start (delayed), after the Bluetooth
   Support Service. After a failure it is restarted in 2 s, then 5 s, then 10 s for each further one within the
   hour. A restart from the settings page or Home Assistant stops it with an error and counts as one.
-- The service runs a copy of `btproxy.exe` in `%ProgramFiles%\btproxy`, which only administrators may change:
-  it runs as SYSTEM. To update it, untick and tick Run as a service again (or uninstall and install).
+- The service runs a copy, `%ProgramFiles%\btproxy\btproxy-service.exe`, which only administrators may change:
+  it runs as SYSTEM. To update it, untick and tick Run as a service again (or uninstall and install). Install
+  that fails removes the service again.
 - Settings and log are in `%ProgramData%\btproxy` (`config.json`, `btproxy.log`), owned by administrators,
   limited to SYSTEM and administrators, and readable by the user who installed it (`-service-user` names
   another). That user may also start and stop it without administrator rights. Install refuses a

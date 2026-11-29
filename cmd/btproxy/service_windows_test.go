@@ -12,7 +12,7 @@ func TestServiceArgs(t *testing.T) {
 	other := filepath.Join(t.TempDir(), "b.json")
 	for _, c := range []struct{ in, want []string }{
 		{[]string{"-service", "install", "-config", other}, []string{"-config", cfg}},
-		{[]string{"-config", other, "-name", "pc", "-service=install", "-debug", "-tray", "-log-file", other},
+		{[]string{"-config", other, "-name", "pc", "-service=install", "-debug", "-tray", "-log-file="},
 			[]string{"-config", cfg, "-name=pc", "-debug=true"}},
 		{[]string{"-service", "install", "-service-user", "S-1-5-18", "-debug"}, []string{"-config", cfg, "-debug=true"}},
 	} {
@@ -27,8 +27,8 @@ func TestServiceArgs(t *testing.T) {
 }
 
 func TestJoinArgs(t *testing.T) {
-	got := joinArgs([]string{"-service", "install", `-config=C:\Users\a b\c.json`, `-name=x"y`})
-	want := `-service install "-config=C:\Users\a b\c.json" "-name=x\"y"`
+	got := joinArgs([]string{"-service", "install", `-config=C:\Users\a b\c.json`, `-name=x"y`, ""})
+	want := `-service install "-config=C:\Users\a b\c.json" -name=x\"y ""`
 	if got != want {
 		t.Errorf("joinArgs = %s, want %s", got, want)
 	}
