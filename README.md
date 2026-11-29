@@ -90,7 +90,7 @@ what that covers.
 OpenWrt has packages and a signed feed: see [OpenWrt](#openwrt). Debian, Ubuntu, Raspberry Pi OS and Fedora have deb
 and rpm packages: see [Debian, Ubuntu and Fedora](#debian-ubuntu-and-fedora). Otherwise, download the archive for your platform
 from the [releases](https://github.com/yuzi-co/btproxy/releases) and unpack it (`tar xzf` on Linux, a `.zip` on
-Windows), then see [Deploy](#deploy) below. With Go 1.27.3 or newer: `go install github.com/yuzi-co/btproxy/cmd/btproxy@latest`. There is also a
+Windows), then see [Deploy](#deploy) below. With Go 1.27.4 or newer: `go install github.com/yuzi-co/btproxy/cmd/btproxy@latest`. There is also a
 [Docker image](#docker) for Linux hosts.
 
 ## Deploy
@@ -276,7 +276,7 @@ Or use [contrib/docker/compose.yaml](contrib/docker/compose.yaml). Flags go afte
 
 ## Build
 
-Needs Go 1.27.3 or newer.
+Needs Go 1.27.4 or newer.
 
 ```sh
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64  go build -trimpath -ldflags="-s -w" -o dist/btproxy-amd64  ./cmd/btproxy
