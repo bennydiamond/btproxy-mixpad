@@ -29,7 +29,8 @@ Status: new. In use on an OpenWrt 23.05 router (MT7620A, mipsle, 128 MB RAM, RTL
   adapter loss.
 - Windows: tray icon, Start with Windows, log file ([Windows](#windows)).
 
-Not supported: setting the encryption key from Home Assistant, IPv6 mDNS, running as a Windows service.
+Not supported: setting the encryption key from Home Assistant, IPv6 mDNS, running as a Windows service (a scheduled
+task [starts it before logon](#start-before-logon)).
 
 ## Compared with other proxies
 
@@ -460,7 +461,37 @@ Differences from the Linux backends:
 - Other programs' watchers keep the radio scanning during the scan pause. A stopped watcher is restarted
   (checked every 10 s, retried every 5 s).
 
-Running as a Windows service is not implemented; see the [design notes](https://github.com/yuzi-co/btproxy/issues/15).
+### Start before logon
+
+Running as a Windows service is not implemented yet ([design notes](https://github.com/yuzi-co/btproxy/issues/15)).
+A scheduled task that starts at boot as SYSTEM runs btproxy before anyone logs on and keeps it running through
+logoff. A user reported passive scanning working this way on Windows 11 with v0.7.4; connecting and pairing from
+there (session 0) have not been tried.
+
+In an elevated PowerShell, with `btproxy.exe` in the current directory:
+
+```powershell
+$dir = "$env:ProgramData\btproxy"
+New-Item -ItemType Directory -Force $dir | Out-Null
+icacls $dir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' 'Administrators:(OI)(CI)F' | Out-Null
+Copy-Item btproxy.exe $dir
+$exe = "$dir\btproxy.exe"
+$arg = "-tray=false -ui= -config `"$dir\config.json`" -log-file `"$dir\btproxy.log`""
+Register-ScheduledTask btproxy -User SYSTEM -RunLevel Highest `
+  -Action (New-ScheduledTaskAction -Execute $exe -Argument $arg) `
+  -Trigger (New-ScheduledTaskTrigger -AtStartup) `
+  -Settings (New-ScheduledTaskSettingsSet -ExecutionTimeLimit 0 -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries)
+New-NetFirewallRule -DisplayName btproxy -Direction Inbound -Program $exe -Action Allow | Out-Null
+Start-ScheduledTask btproxy
+```
+
+- Settings go in `%ProgramData%\btproxy\config.json`, written by hand (or copied from
+  `%LOCALAPPDATA%\btproxy\config.json`); the `icacls` line keeps it, with any key in it, to SYSTEM and
+  administrators. There is no tray to open the settings page, so `-ui=` turns it off; for a page, give `-ui` a fixed
+  address and set `-ui-password`.
+- Turn off Start with Windows in the tray first: a second btproxy on the same listen address cannot take the port.
+- `Stop-ScheduledTask btproxy` stops it; `Unregister-ScheduledTask btproxy` and
+  `Remove-NetFirewallRule -DisplayName btproxy` remove it.
 
 ## mDNS
 
