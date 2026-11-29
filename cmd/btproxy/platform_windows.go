@@ -24,9 +24,17 @@ var (
 	logFile string // -log-file
 
 	defaultConfig = filepath.Join(dataDir(), "config.json")
-	defaultUI     = "127.0.0.1:0" // a free port, opened from the tray
-	tokenLogin    = true          // the settings page takes a token from the tray in place of a password
+	defaultUI     = trayUI()   // a free port, opened from the tray; off in the service
+	tokenLogin    = !inService // the settings page takes a token from the tray in place of a password
 )
+
+// trayUI is the -ui default: a free port on loopback, which the tray opens. The service has no tray.
+func trayUI() string {
+	if inService {
+		return ""
+	}
+	return "127.0.0.1:0"
+}
 
 // envWaitPID names the process a restarted btproxy waits for before it takes the port.
 const envWaitPID = "BTPROXY_WAIT_PID"
@@ -40,8 +48,8 @@ func hasConsole() bool {
 	return h != 0
 }
 
-// defaultTray is the -tray default: an icon when there is no console.
-func defaultTray() bool { return !hasConsole() }
+// defaultTray is the -tray default: an icon when there is no console, except in a service, which has no desktop.
+func defaultTray() bool { return !hasConsole() && !inService }
 
 // setPlatformOptions copies the Windows flags into the variables the tray and the log file read.
 func setPlatformOptions(a *app) {
@@ -49,8 +57,12 @@ func setPlatformOptions(a *app) {
 	logFile = a.str("log-file")
 }
 
-// dataDir is %LOCALAPPDATA%\btproxy, where the settings and the log file live.
+// dataDir is %LOCALAPPDATA%\btproxy, where the settings and the log file live; %ProgramData%\btproxy for the
+// service.
 func dataDir() string {
+	if inService {
+		return serviceDataDir()
+	}
 	d := os.Getenv("LOCALAPPDATA")
 	if d == "" {
 		d, _ = os.UserConfigDir()
@@ -129,7 +141,9 @@ func oneInstance(log *logx.Logger, listen string) {
 			waitExit(uint32(pid), 20*time.Second)
 		}
 	}
-	name := `Local\btproxy ` + strings.ReplaceAll(listen, `\`, "/")
+	// Global, so that a btproxy started in a user's session also finds the service, in session 0. Opening the
+	// service's mutex is denied to other users, which counts as finding it.
+	name := `Global\btproxy ` + strings.ReplaceAll(listen, `\`, "/")
 	_, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(name))
 	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
 		msg := "btproxy is already running (listen " + listen + ")"
@@ -214,6 +228,9 @@ func messageBox(text string, isError bool) {
 }
 
 func autostartField() (ui.Field, bool) {
+	if inService {
+		return ui.Field{}, false // the service starts with Windows; the Run key would be SYSTEM's
+	}
 	v := "false"
 	if autostartEnabled(autostartValue) {
 		v = "true"

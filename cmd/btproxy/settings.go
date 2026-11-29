@@ -156,6 +156,9 @@ func settingsTable() []setting {
 		{name: "log-file", def: "",
 			usage: `log file (Windows; default: %LOCALAPPDATA%\btproxy\btproxy.log when there is no console to log to)`,
 			goos:  "windows", doc: "also log to this file (Windows)"},
+		{name: "service", def: "",
+			usage: "install or uninstall: register btproxy as a Windows service with the other flags given, or remove it (elevated prompt)",
+			goos:  "windows", doc: "`install` or `uninstall` the Windows service, see [Windows service](#windows-service)"},
 	}
 }
 
@@ -612,6 +615,7 @@ func (a *app) stop(reason string, restart bool) {
 		for _, r := range rs {
 			r.Close()
 		}
+		serviceExit(restart) // a Windows service stops here, and the service control manager restarts it
 		if restart {
 			err := restartSelf(env) // returns only on failure where the process image is replaced
 			if err != nil {
