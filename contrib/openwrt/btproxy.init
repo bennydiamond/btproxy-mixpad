@@ -20,7 +20,8 @@ start_service() {
 	config_get extra_args main extra_args ''
 
 	procd_open_instance
-	procd_set_param command /usr/bin/btproxy -config "$config"
+	# The LuCI page shows the status from this file, in RAM.
+	procd_set_param command /usr/bin/btproxy -config "$config" -status-file /var/run/btproxy-status.json
 	[ -n "$backend" ] && procd_append_param command -backend "$backend"
 	[ -n "$name" ] && procd_append_param command -name "$name"
 	[ -n "$friendly_name" ] && procd_append_param command -friendly-name "$friendly_name"
