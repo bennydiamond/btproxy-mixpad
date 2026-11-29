@@ -186,8 +186,14 @@ func TestNoGoroutineLeak(t *testing.T) {
 	stalled := l.dial(t)
 	stalled.Write(sub)
 	waitFor(t, "four clients", func() bool { return clientCount(s) == 4 })
-	for i := range 2 * outQueue {
-		s.broadcast(msgBTGATTNotifyDataResponse, []byte{byte(i)})
+	// The stalled client's writer takes in what is queued, up to maxWrite bytes, before its write blocks. Frames
+	// this big keep that to a few, so the queue behind it overflows whatever the scheduling. With 4-byte frames
+	// the writer could take in every message, and only the 10 s write deadline closed the client.
+	const size = 64
+	for i := range outQueue + maxWrite/size + 8 {
+		payload := make([]byte, size)
+		payload[0] = byte(i)
+		s.broadcast(msgBTGATTNotifyDataResponse, payload)
 	}
 	waitFor(t, "the stalled client to be closed", func() bool { return clientCount(s) < 4 })
 	s.mu.Lock()

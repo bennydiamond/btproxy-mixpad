@@ -104,11 +104,16 @@ diagnose() {
 }
 
 # Starts the router container $name under procd, with the docker run options given (the package mounts), and waits
-# for it to boot. The router's own network and firewall services take over eth0 and block the way out: stop them,
-# and give back the address Docker assigned. The loopback comes up too, for a server a test runs inside the router.
+# for it to boot. /proc/kmsg is masked first: a privileged container shares the host's kernel log, and logd blocked
+# for good in reading it (wchan syslog_print) when something else drained it between logd's poll and its read. logd
+# then stopped draining /dev/log and answering logread, and procd blocked writing services' stderr to it, which hung
+# these tests now and then. The tests need no kernel log.
+#
+# The router's own network and firewall services take over eth0 and block the way out: stop them, and give back the
+# address Docker assigned. The loopback comes up too, for a server a test runs inside the router.
 boot_router() {
 	MSYS_NO_PATHCONV=1 docker run -d --rm --name "$name" --privileged --tmpfs /tmp "$@" \
-		"openwrt/rootfs:x86_64-$version" /sbin/init >/dev/null
+		"openwrt/rootfs:x86_64-$version" /bin/sh -c 'mount --bind /dev/null /proc/kmsg && exec /sbin/init' >/dev/null
 	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
 		run 'logread 2>/dev/null | grep -q "init complete"' && break
 		sleep 2
