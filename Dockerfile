@@ -1,6 +1,6 @@
 # The binary is static, so the image holds nothing else. Building on the build platform makes the arm images a
 # cross-compile rather than an emulated build.
-FROM --platform=$BUILDPLATFORM golang:1.27.3-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
 ARG TARGETARCH
 ARG TARGETVARIANT
 ARG VERSION
