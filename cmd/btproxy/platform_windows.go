@@ -24,17 +24,9 @@ var (
 	logFile string // -log-file
 
 	defaultConfig = filepath.Join(dataDir(), "config.json")
-	defaultUI     = trayUI()   // a free port, opened from the tray; off in the service
-	tokenLogin    = !inService // the settings page takes a token from the tray in place of a password
+	defaultUI     = "127.0.0.1:0" // a free port, opened from the tray (the service's from the user's tray)
+	tokenLogin    = true          // the settings page takes a token from the tray in place of a password
 )
-
-// trayUI is the -ui default: a free port on loopback, which the tray opens. The service has no tray.
-func trayUI() string {
-	if inService {
-		return ""
-	}
-	return "127.0.0.1:0"
-}
 
 // envWaitPID names the process a restarted btproxy waits for before it takes the port.
 const envWaitPID = "BTPROXY_WAIT_PID"
@@ -74,8 +66,12 @@ func dataDir() string {
 func makeConfigDir(path string) error { return os.MkdirAll(filepath.Dir(path), 0o755) }
 
 // protectFile gives a file a DACL for its owner and SYSTEM only, not inherited from its directory: Windows
-// ignores the mode os.OpenFile is given.
+// ignores the mode os.OpenFile is given. The service's files keep what %ProgramData%\btproxy gives them
+// (SYSTEM, administrators, and reading for the user who controls it), which install set.
 func protectFile(path string) error {
+	if inService {
+		return nil
+	}
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;OW)(A;;FA;;;SY)")
 	if err != nil {
 		return err
@@ -144,8 +140,16 @@ func oneInstance(log *logx.Logger, listen string) {
 	// Global, so that a btproxy started in a user's session also finds the service, in session 0. Opening the
 	// service's mutex is denied to other users, which counts as finding it.
 	name := `Global\btproxy ` + strings.ReplaceAll(listen, `\`, "/")
-	_, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(name))
-	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+	h, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(name))
+	// The service, just installed from the tray, waits for the tray's btproxy to make way.
+	for deadline := time.Now().Add(30 * time.Second); inService && isAlreadyRunning(err) && time.Now().Before(deadline); {
+		if h != 0 {
+			windows.CloseHandle(h)
+		}
+		time.Sleep(500 * time.Millisecond)
+		h, err = windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(name))
+	}
+	if isAlreadyRunning(err) {
 		msg := "btproxy is already running (listen " + listen + ")"
 		log.Error(msg)
 		if trayOn {
@@ -156,6 +160,12 @@ func oneInstance(log *logx.Logger, listen string) {
 		log.Warn("single instance check", "err", err)
 	}
 	// The mutex handle stays open until the process exits.
+}
+
+// isAlreadyRunning tells whether CreateMutex found the mutex of another btproxy: it exists, or it is another
+// user's (the service's) and may not be opened.
+func isAlreadyRunning(err error) bool {
+	return errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
 }
 
 // waitExit waits up to timeout for a process to exit.
@@ -169,6 +179,10 @@ func waitExit(pid uint32, timeout time.Duration) {
 }
 
 func startTray(a *app) {
+	if inService {
+		saveUIState(a) // for the tray in the user's session
+		return
+	}
 	if !trayOn {
 		// To the console only: the URL can hold the login token, and the log also goes to a file and to API
 		// clients.

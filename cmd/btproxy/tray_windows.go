@@ -5,8 +5,12 @@ package main
 import (
 	_ "embed"
 	"encoding/binary"
+	"errors"
+	"os"
 	"runtime"
+	"strconv"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/yuzi-co/btproxy/internal/logx"
@@ -76,6 +80,13 @@ const (
 	idSettings
 	idOpenLog
 	idQuit
+	idService    // Run as a service: install or uninstall
+	idServiceRun // Start or Stop service
+)
+
+const (
+	mbOKCancel = 0x1
+	idOK       = 1
 )
 
 type wndClassEx struct {
@@ -131,6 +142,26 @@ var tray struct {
 	taskbarCreated uint32
 	app            *app
 	log            *logx.Logger
+	control        bool // the service serves; the tray only controls it
+}
+
+// runControlTray runs the tray for the installed service, in place of the proxy, and does not return. A
+// second one in the same session exits.
+func runControlTray(a *app) {
+	if s := os.Getenv(envWaitPID); s != "" { // restarted from the tray that installed the service
+		os.Unsetenv(envWaitPID)
+		if pid, err := strconv.Atoi(s); err == nil {
+			waitExit(uint32(pid), 20*time.Second)
+		}
+	}
+	_, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(`Local\btproxy tray`))
+	if isAlreadyRunning(err) {
+		os.Exit(0)
+	}
+	a.log.Info("the btproxy service is installed: the tray controls it")
+	tray.control = true
+	runTray(a)
+	os.Exit(1)
 }
 
 // runTray adds the icon and runs its window's message loop; it does not return.
@@ -202,6 +233,9 @@ func removeTrayIcon() {
 
 // tooltip names the node and its API port.
 func tooltip() string {
+	if tray.control {
+		return "btproxy service"
+	}
 	_, nodes := tray.app.status()
 	if len(nodes) == 0 {
 		return "btproxy"
@@ -253,18 +287,38 @@ func showMenu(wnd uintptr) {
 		return
 	}
 	defer pDestroyMenu.Call(menu)
-	st, nodes := tray.app.status()
-	appendMenu(menu, mfString|mfGrayed, idStatus, statusText(st, len(nodes)))
+	settings, logPath := tray.app.settingsURL(), tray.app.logPath
+	svcState, _ := serviceState()
+	if tray.control {
+		settings, logPath = serviceSettingsURL(), serviceLogPath()
+		appendMenu(menu, mfString|mfGrayed, idStatus, serviceStatusText())
+	} else {
+		st, nodes := tray.app.status()
+		appendMenu(menu, mfString|mfGrayed, idStatus, statusText(st, len(nodes)))
+	}
 	appendMenu(menu, mfSeparator, 0, "")
 	auto := uint32(mfString)
 	if autostartEnabled(autostartValue) {
 		auto |= mfChecked
 	}
 	appendMenu(menu, auto, idAutostart, "Start with Windows")
-	if tray.app.settingsURL() != "" {
+	asService := uint32(mfString)
+	if tray.control {
+		asService |= mfChecked
+	}
+	appendMenu(menu, asService, idService, "Run as a service")
+	if tray.control {
+		switch svcState {
+		case windows.SERVICE_STOPPED:
+			appendMenu(menu, mfString, idServiceRun, "Start service")
+		case windows.SERVICE_RUNNING:
+			appendMenu(menu, mfString, idServiceRun, "Stop service")
+		}
+	}
+	if settings != "" {
 		appendMenu(menu, mfString, idSettings, "Settings...")
 	}
-	if tray.app.logPath != "" {
+	if logPath != "" {
 		appendMenu(menu, mfString, idOpenLog, "Open log")
 	}
 	appendMenu(menu, mfSeparator, 0, "")
@@ -284,12 +338,64 @@ func showMenu(wnd uintptr) {
 			messageBox("Start with Windows: "+err.Error(), true)
 		}
 	case idSettings:
-		shellOpen(tray.app.settingsURL())
+		shellOpen(settings)
 	case idOpenLog:
-		shellOpen(tray.app.logPath)
+		shellOpen(logPath)
+	case idService:
+		switchService()
+	case idServiceRun:
+		err := startService()
+		if svcState == windows.SERVICE_RUNNING {
+			err = stopService()
+		}
+		if err != nil {
+			tray.log.Error("service", "err", err)
+			messageBox("btproxy service: "+err.Error(), true)
+		}
 	case idQuit:
 		tray.app.stop("quit from the tray", false)
 	}
+}
+
+// switchService installs the service, or uninstalls it, with Windows asking for administrator rights, then
+// restarts the tray: as the service's controller, or as the proxy again.
+func switchService() {
+	var args, question string
+	if tray.control {
+		args = "-service uninstall"
+		question = "Stop running btproxy as a service? The tray then runs it again, with the service's settings, " +
+			"while you are logged on. Windows asks for administrator rights."
+	} else {
+		sid, err := currentUserSID()
+		if err != nil {
+			messageBox("btproxy service: "+err.Error(), true)
+			return
+		}
+		args = "-service install -service-user " + sid
+		question = "Run btproxy as a Windows service? It then runs before anyone logs on, with these settings, " +
+			"and the tray controls it. Windows asks for administrator rights."
+	}
+	if !confirm(question) {
+		return
+	}
+	if err := runElevated(args); err != nil {
+		if !errors.Is(err, errCancelled) {
+			tray.log.Error("btproxy "+args, "err", err) // its own message box said why
+		}
+		return
+	}
+	to := "the service"
+	if tray.control {
+		to = "the tray"
+	}
+	tray.app.stop("switching to "+to, true)
+}
+
+// confirm asks an OK/Cancel question.
+func confirm(question string) bool {
+	r, _ := windows.MessageBox(0, windows.StringToUTF16Ptr(noNUL(question)), windows.StringToUTF16Ptr("btproxy"),
+		mbOKCancel|windows.MB_ICONQUESTION|windows.MB_SETFOREGROUND)
+	return r == idOK
 }
 
 func appendMenu(menu uintptr, flags uint32, id int, text string) {

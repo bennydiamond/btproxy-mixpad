@@ -346,7 +346,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-debug` | `false` | debug logging |
 | `-tray` | on when there is no console | Windows tray icon |
 | `-log-file` | | also log to this file (Windows) |
-| `-service` | | `install` or `uninstall` the Windows service, see [Windows service](#windows-service) |
+| `-service`, `-service-user` | | `install` or `uninstall` the Windows service, see [Windows service](#windows-service) |
 
 ### Backends
 
@@ -425,7 +425,8 @@ without `-ui`): one request per connection, 16 KB body, 10 s per exchange, 8 con
 Windows 11 (tested) and Windows 10 2004+ (untested), pure Go over WinRT. Uses the default adapter, which must support LE and the central
 role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`, `-usb-reset` and `-raw-adverts` have no effect.
 
-- Tray menu: status, Start with Windows, Settings..., Open log, Quit. Quit, logoff and shutdown withdraw mDNS.
+- Tray menu: status, Start with Windows, Run as a service, Settings..., Open log, Quit. Quit, logoff and shutdown
+  withdraw mDNS.
 - Start with Windows writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\btproxy` without flags, so
   settings go in the settings file.
 - The settings page is on by default (127.0.0.1, free port; `-ui ""` turns it off). The tray opens it with a
@@ -463,26 +464,27 @@ Differences from the Linux backends:
 
 ### Windows service
 
-To run btproxy before anyone logs on and through logoff, install it as a service from an elevated prompt, with
-`btproxy.exe` where it will stay:
+btproxy runs from the tray while you are logged on, or as a Windows service, before anyone logs on and through
+logoff. Tick **Run as a service** in the tray menu to switch: Windows asks for administrator rights, the service
+starts with the tray's settings, and the tray then controls it. Untick it to go back; the tray takes the
+service's settings with it.
 
-```powershell
-.\btproxy.exe -service install
-```
+While the service runs, the tray menu shows its status, starts and stops it, and opens its settings page and log.
+Keep Start with Windows on for the tray to come back at logon; Quit closes the tray only.
 
-The release build has no console, so the result shows in a message box. `-service uninstall` stops and removes the
-service; its settings and log stay.
+From an elevated prompt, `btproxy.exe -service install` and `-service uninstall` do the same without the tray
+(the release build shows the result in a message box). Flags given with install go on the service's command
+line, which any user can read (`sc qc btproxy`): keep keys and passwords in the settings file.
 
 - Service `btproxy` ("btproxy Bluetooth proxy"), LocalSystem, automatic start (delayed), after the Bluetooth
   Support Service. After a failure it is restarted in 2 s, then 5 s, then 10 s for each further one within the
   hour. A restart from the settings page or Home Assistant stops it with an error and counts as one.
-- Settings and log are in `%ProgramData%\btproxy` (`config.json`, `btproxy.log`), which install limits to SYSTEM
-  and administrators. Other flags given with `-service install` go on the service's command line, which any user
-  can read (`sc qc btproxy`): keep keys and passwords in the settings file.
-- No tray. The settings page is off; for one, give `-ui` a fixed address and set `-ui-password`.
-- Install adds a firewall rule `btproxy` for the program; uninstall removes it.
-- Turn off Start with Windows in the tray: a btproxy started at logon finds the service and exits.
-- `Stop-Service btproxy` and `Start-Service btproxy`, or the Services app, stop and start it.
+- Settings and log are in `%ProgramData%\btproxy` (`config.json`, `btproxy.log`), limited to SYSTEM and
+  administrators, and readable by the user who installed it (`-service-user` names another). That user may also
+  start and stop it without administrator rights.
+- The settings page is on loopback with a token, as from the tray; the service leaves its address in
+  `%ProgramData%\btproxy\ui` for the tray.
+- Install adds a firewall rule `btproxy` for the program; uninstall removes it. The service's files stay.
 
 Not yet tried on Windows: the service itself. A user reported passive scanning working from a SYSTEM scheduled task
 (session 0, where services run); connecting, notifications, pairing, connection parameters and sleep have not been
