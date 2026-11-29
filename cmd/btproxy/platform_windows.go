@@ -65,14 +65,19 @@ func dataDir() string {
 // makeConfigDir creates %LOCALAPPDATA%\btproxy or wherever the settings file goes.
 func makeConfigDir(path string) error { return os.MkdirAll(filepath.Dir(path), 0o755) }
 
-// protectFile gives a file a DACL for its owner and SYSTEM only, not inherited from its directory: Windows
-// ignores the mode os.OpenFile is given. The service's files keep what %ProgramData%\btproxy gives them
+// protectFile gives a file a DACL for this process's user and SYSTEM only, not inherited from its directory:
+// Windows ignores the mode os.OpenFile is given. The user, not the owner: a file an elevated btproxy creates
+// (uninstalling the service) belongs to administrators, which the user's own btproxy is not. The service's files keep what %ProgramData%\btproxy gives them
 // (SYSTEM, administrators, and reading for the user who controls it), which install set.
 func protectFile(path string) error {
 	if inService {
 		return nil
 	}
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;OW)(A;;FA;;;SY)")
+	sid, err := currentUserSID()
+	if err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + sid + ")(A;;FA;;;SY)")
 	if err != nil {
 		return err
 	}

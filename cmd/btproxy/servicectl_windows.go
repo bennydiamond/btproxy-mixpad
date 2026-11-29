@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 	"unsafe"
 
@@ -26,9 +27,9 @@ func uiStateFile() string { return filepath.Join(serviceDataDir(), "ui") }
 // saveUIState writes the settings page's address and token for the tray.
 func saveUIState(a *app) {
 	a.mu.Lock()
-	state := a.uiAddr + " " + a.uiToken
+	addr, state := a.uiAddr, a.uiAddr+" "+a.uiToken
 	a.mu.Unlock()
-	if a.uiAddr == "" {
+	if addr == "" {
 		os.Remove(uiStateFile())
 		return
 	}
@@ -38,8 +39,12 @@ func saveUIState(a *app) {
 }
 
 // restoreUIState lets the service's settings page come back on the address it had, so a page open in the
-// browser finds it again after a restart, as the tray's does. A port taken meanwhile gets a new one.
-func restoreUIState() {
+// browser finds it again after a restart, as the tray's does. Only for a free port (-ui ending in :0): an
+// address set in the settings wins. A port taken meanwhile gets a new one.
+func restoreUIState(a *app) {
+	if !strings.HasSuffix(a.str("ui"), ":0") {
+		return
+	}
 	b, err := os.ReadFile(uiStateFile())
 	if err != nil {
 		return
@@ -207,14 +212,14 @@ var errCancelled = errors.New("cancelled")
 
 // runElevated runs this executable with args as administrator, Windows asking first, and waits for it. Its
 // own message box reports the outcome.
-func runElevated(args string) error {
+func runElevated(args []string) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
 	}
 	const seeMaskNoCloseProcess, seeMaskNoAsync = 0x40, 0x100
 	info := shellExecuteInfo{mask: seeMaskNoCloseProcess | seeMaskNoAsync, verb: windows.StringToUTF16Ptr("runas"),
-		file: windows.StringToUTF16Ptr(exe), parameters: windows.StringToUTF16Ptr(args), show: windows.SW_SHOWNORMAL}
+		file: windows.StringToUTF16Ptr(exe), parameters: windows.StringToUTF16Ptr(joinArgs(args)), show: windows.SW_SHOWNORMAL}
 	info.size = uint32(unsafe.Sizeof(info))
 	if r, _, err := pShellExecuteEx.Call(uintptr(unsafe.Pointer(&info))); r == 0 {
 		if errors.Is(err, windows.ERROR_CANCELLED) {
@@ -234,7 +239,16 @@ func runElevated(args string) error {
 	return nil
 }
 
-// currentUserSID is the SID of the user running this process, for -service-user.
+// joinArgs quotes args into a Windows command line.
+func joinArgs(args []string) string {
+	quoted := make([]string, len(args))
+	for i, s := range args {
+		quoted[i] = syscall.EscapeArg(s)
+	}
+	return strings.Join(quoted, " ")
+}
+
+// currentUserSID is the SID of the user running this process, for -service-user and protectFile.
 func currentUserSID() (string, error) {
 	u, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {

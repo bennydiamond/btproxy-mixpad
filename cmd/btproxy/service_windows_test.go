@@ -8,28 +8,29 @@ import (
 )
 
 func TestServiceArgs(t *testing.T) {
-	const cfg = `C:\ProgramData\btproxy\config.json`
+	cfg := serviceConfig()
 	other := filepath.Join(t.TempDir(), "b.json")
 	for _, c := range []struct{ in, want []string }{
-		{[]string{"-service", "install", "-config", other}, []string{"-config=" + other}},
-		{[]string{"-config", other, "-name", "pc", "-service=install", "-debug"},
-			[]string{"-name=pc", "-config=" + other, "-debug=true"}},
+		{[]string{"-service", "install", "-config", other}, []string{"-config", cfg}},
+		{[]string{"-config", other, "-name", "pc", "-service=install", "-debug", "-tray", "-log-file", other},
+			[]string{"-config", cfg, "-name=pc", "-debug=true"}},
+		{[]string{"-service", "install", "-service-user", "S-1-5-18", "-debug"}, []string{"-config", cfg, "-debug=true"}},
 	} {
 		a, err := newApp(flag.NewFlagSet("btproxy", flag.ContinueOnError), c.in)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := serviceArgs(a, cfg); !slices.Equal(got, c.want) {
+		if got := serviceArgs(a); !slices.Equal(got, c.want) {
 			t.Errorf("serviceArgs(%q) = %q, want %q", c.in, got, c.want)
 		}
 	}
-	// Without -config, the service gets one in %ProgramData%.
-	a, err := newApp(flag.NewFlagSet("btproxy", flag.ContinueOnError), []string{"-service", "install", "-debug"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, want := serviceArgs(a, cfg), []string{"-config", cfg, "-debug=true"}; !slices.Equal(got, want) {
-		t.Errorf("serviceArgs = %q, want %q", got, want)
+}
+
+func TestJoinArgs(t *testing.T) {
+	got := joinArgs([]string{"-service", "install", `-config=C:\Users\a b\c.json`, `-name=x"y`})
+	want := `-service install "-config=C:\Users\a b\c.json" "-name=x\"y"`
+	if got != want {
+		t.Errorf("joinArgs = %s, want %s", got, want)
 	}
 }
 

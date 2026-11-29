@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -15,8 +16,8 @@ import (
 )
 
 // btproxy runs as a Windows service when the service control manager starts it: `btproxy -service install`
-// registers it. The service runs as LocalSystem in session 0, with no tray, its settings and log in
-// %ProgramData%\btproxy, and the settings page off unless -ui and -ui-password are given.
+// registers it. The service runs as LocalSystem in session 0, from a copy in %ProgramFiles%\btproxy, with no
+// tray, its settings and log in %ProgramData%\btproxy, and its settings page opened from the user's tray.
 
 const serviceName = "btproxy"
 
@@ -61,7 +62,7 @@ func serviceMain(a *app) bool {
 	case !inService:
 		return false
 	}
-	restoreUIState()
+	restoreUIState(a)
 	go a.run()
 	err := svc.Run(serviceName, &service{a: a})
 	if err != nil {
@@ -124,9 +125,10 @@ func serviceExit(restart bool) {
 func serviceConfig() string { return filepath.Join(serviceDataDir(), "config.json") }
 
 // serviceCommand installs or uninstalls the service. install passes the other command-line flags on to the
-// service, with -config pointing into %ProgramData%\btproxy unless one is given, and copies the user's
-// settings file there. The user (-service-user, or whoever runs install) may start and stop the service and
-// read its settings and log, which is what the tray needs. uninstall copies the service's settings back.
+// service and copies the settings file (-config, or the user's) to %ProgramData%\btproxy, where only
+// administrators may change it: the service runs as SYSTEM. The user (-service-user, or whoever runs install)
+// may start and stop the service and read its settings and log, which is what the tray needs. uninstall copies
+// the service's settings back.
 func serviceCommand(cmd string, a *app) (string, error) {
 	switch cmd {
 	case "install":
@@ -134,13 +136,9 @@ func serviceCommand(cmd string, a *app) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		from := ""
-		if !a.cmdline["config"] {
-			from = a.configPath
-		}
-		return installService(serviceArgs(a, serviceConfig()), user, from)
+		return installService(serviceArgs(a), user, a.configPath)
 	case "uninstall":
-		return uninstallService(filepath.Join(dataDir(), "config.json"))
+		return uninstallService(a.configPath)
 	}
 	return "", fmt.Errorf("unknown command %q: install or uninstall", cmd)
 }
@@ -161,15 +159,20 @@ func serviceUser(given string) (*windows.SID, error) {
 	return u.User.Sid.Copy()
 }
 
-// serviceArgs is the service's command line: the flags given on this command line except -service, in the
-// settings table's order, with -config added when absent. Values from a settings file stay in that file.
-func serviceArgs(a *app, config string) []string {
+// serviceArgs is the service's command line: -config in %ProgramData%\btproxy, then the flags given on this
+// command line, in the settings table's order, except those that only make sense for the installing process or
+// would point SYSTEM at the user's files: -service, -service-user, -config (copied instead), -tray and
+// -log-file. Values from a settings file stay in that file.
+func serviceArgs(a *app) []string {
+	return append([]string{"-config", serviceConfig()}, cmdlineFlags(a, "service", "service-user", "config", "tray", "log-file")...)
+}
+
+// cmdlineFlags is the flags given on this command line, as -name=value in the settings table's order, except
+// those named.
+func cmdlineFlags(a *app, except ...string) []string {
 	var out []string
-	if !a.cmdline["config"] {
-		out = append(out, "-config", config)
-	}
 	for _, st := range a.table {
-		if st.here() && a.cmdline[st.name] && st.name != "service" && st.name != "service-user" {
+		if st.here() && a.cmdline[st.name] && !slices.Contains(except, st.name) {
 			out = append(out, "-"+st.name+"="+a.flagValue(st.name))
 		}
 	}
@@ -178,12 +181,8 @@ func serviceArgs(a *app, config string) []string {
 
 // installService registers the service: started automatically, delayed, after the Bluetooth service, as
 // LocalSystem, restarted when it fails or asks for a restart. A firewall rule lets the API and mDNS in. from
-// is a settings file to start the service's with, if it has none yet.
+// is the settings file the service starts with; none gives it the defaults.
 func installService(args []string, user *windows.SID, from string) (string, error) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", err
-	}
 	m, err := mgr.Connect()
 	if err != nil {
 		return "", elevated(err)
@@ -193,16 +192,15 @@ func installService(args []string, user *windows.SID, from string) (string, erro
 		s.Close()
 		return "", errors.New("the service exists already: -service uninstall first")
 	}
-	if err := os.MkdirAll(serviceDataDir(), 0o755); err != nil {
+	exe, err := installExe()
+	if err != nil {
+		return "", fmt.Errorf("copy btproxy.exe to %s: %w", programDir(), err)
+	}
+	if err := prepareDataDir(user); err != nil {
 		return "", err
 	}
-	if err := protectDir(serviceDataDir(), user); err != nil {
-		return "", fmt.Errorf("protect %s: %w", serviceDataDir(), err)
-	}
-	if from != "" {
-		if err := copyMissing(from, serviceConfig()); err != nil {
-			return "", fmt.Errorf("copy the settings: %w", err)
-		}
+	if err := copySettings(from, serviceConfig()); err != nil {
+		return "", fmt.Errorf("copy the settings: %w", err)
 	}
 	s, err := m.CreateService(serviceName, exe, mgr.Config{
 		DisplayName:      "btproxy Bluetooth proxy",
@@ -267,7 +265,12 @@ func uninstallService(back string) (string, error) {
 		return "", err
 	}
 	if cfgErr == nil {
-		firewallRule(servicePath(cfg.BinaryPathName), false)
+		exe := servicePath(cfg.BinaryPathName)
+		firewallRule(exe, false)
+		if strings.EqualFold(filepath.Dir(exe), programDir()) {
+			os.Remove(exe) // fails while the stopped service's process is still exiting; install replaces it
+			os.Remove(programDir())
+		}
 	}
 	msg := "Removed the btproxy service. Its settings and log stay in " + serviceDataDir()
 	if b, err := os.ReadFile(serviceConfig()); err == nil {
@@ -321,10 +324,98 @@ func serviceDataDir() string {
 	return filepath.Join(d, "btproxy")
 }
 
-// protectDir limits a directory and what is created in it to SYSTEM and administrators, and reading to user:
-// the settings file can hold the API key, and the settings page's token is there.
+// programDir is %ProgramFiles%\btproxy, where the service's executable is.
+func programDir() string {
+	d := os.Getenv("ProgramFiles")
+	if d == "" {
+		d = `C:\Program Files`
+	}
+	return filepath.Join(d, "btproxy")
+}
+
+// installExe copies this executable to programDir, which only administrators may change, and returns the copy:
+// the service runs as SYSTEM, and the downloaded one is usually where the user, and whatever runs as the user,
+// may replace it. It replaces an earlier copy, so installing again updates the service.
+func installExe() (string, error) {
+	exe, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+	to := filepath.Join(programDir(), "btproxy.exe")
+	if strings.EqualFold(filepath.Clean(exe), to) {
+		return to, nil
+	}
+	b, err := os.ReadFile(exe)
+	if err != nil {
+		return "", err
+	}
+	if err := os.MkdirAll(programDir(), 0o755); err != nil {
+		return "", err
+	}
+	return to, os.WriteFile(to, b, 0o755)
+}
+
+// prepareDataDir creates %ProgramData%\btproxy, or takes the one there if administrators own it and what is in
+// it, and protects it. Any user may create a directory in %ProgramData%: one a user made first, or a link,
+// would let that user change the files SYSTEM reads and writes.
+func prepareDataDir(user *windows.SID) error {
+	dir := serviceDataDir()
+	if err := checkAdminOwned(dir); err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	if err := protectDir(dir, user); err != nil {
+		return fmt.Errorf("protect %s: %w", dir, err)
+	}
+	// Protected, nothing new can appear in it; what a user put there before is refused.
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		if err := checkAdminOwned(filepath.Join(dir, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// checkAdminOwned fails unless path is missing, or is no link and belongs to administrators or SYSTEM.
+func checkAdminOwned(path string) error {
+	fi, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	if fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
+		return fmt.Errorf("%s is a link: remove it and install again", path)
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
+	if err != nil {
+		return err
+	}
+	if !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) && !owner.IsWellKnown(windows.WinLocalSystemSid) {
+		return fmt.Errorf("%s belongs to %s, not to administrators: remove it and install again", path, owner)
+	}
+	return nil
+}
+
+// protectDir gives a directory to administrators and limits it, and what is created in it, to SYSTEM and
+// administrators, and reading to user: the settings file can hold the API key, and the settings page's token
+// is there.
 func protectDir(path string, user *windows.SID) error {
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;" + user.String() + ")")
+	sd, err := windows.SecurityDescriptorFromString("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FR;;;" + user.String() + ")")
+	if err != nil {
+		return err
+	}
+	owner, _, err := sd.Owner()
 	if err != nil {
 		return err
 	}
@@ -332,8 +423,8 @@ func protectDir(path string, user *windows.SID) error {
 	if err != nil {
 		return err
 	}
-	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT,
-		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
+	return windows.SetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION|
+		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, owner, nil, dacl, nil)
 }
 
 // grantControl lets user query, start and stop the service, on top of the default rights: SYSTEM and
@@ -351,13 +442,14 @@ func grantControl(h windows.Handle, user *windows.SID) error {
 	return windows.SetSecurityInfo(h, windows.SE_SERVICE, windows.DACL_SECURITY_INFORMATION, nil, nil, dacl, nil)
 }
 
-// copyMissing copies a file to to, unless to exists or from does not.
-func copyMissing(from, to string) error {
-	if _, err := os.Stat(to); err == nil {
-		return nil
-	}
+// copySettings makes to a copy of from, replacing what the service had: the settings go with the switch from
+// the tray. With no from, to goes too, and the service starts with the defaults.
+func copySettings(from, to string) error {
 	b, err := os.ReadFile(from)
 	if errors.Is(err, os.ErrNotExist) {
+		if err := os.Remove(to); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 		return nil
 	} else if err != nil {
 		return err

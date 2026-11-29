@@ -344,9 +344,11 @@ func showMenu(wnd uintptr) {
 	case idService:
 		switchService()
 	case idServiceRun:
-		err := startService()
+		var err error
 		if svcState == windows.SERVICE_RUNNING {
 			err = stopService()
+		} else {
+			err = startService()
 		}
 		if err != nil {
 			tray.log.Error("service", "err", err)
@@ -360,9 +362,10 @@ func showMenu(wnd uintptr) {
 // switchService installs the service, or uninstalls it, with Windows asking for administrator rights, then
 // restarts the tray: as the service's controller, or as the proxy again.
 func switchService() {
-	var args, question string
+	var args []string
+	var question string
 	if tray.control {
-		args = "-service uninstall"
+		args = append([]string{"-service", "uninstall"}, cmdlineFlags(tray.app, "service", "service-user")...)
 		question = "Stop running btproxy as a service? The tray then runs it again, with the service's settings, " +
 			"while you are logged on. Windows asks for administrator rights."
 	} else {
@@ -371,16 +374,17 @@ func switchService() {
 			messageBox("btproxy service: "+err.Error(), true)
 			return
 		}
-		args = "-service install -service-user " + sid
+		args = append([]string{"-service", "install", "-service-user", sid}, cmdlineFlags(tray.app, "service", "service-user")...)
 		question = "Run btproxy as a Windows service? It then runs before anyone logs on, with these settings, " +
 			"and the tray controls it. Windows asks for administrator rights."
 	}
+	// This process's flags go too: -config is the settings file to copy from or back to.
 	if !confirm(question) {
 		return
 	}
 	if err := runElevated(args); err != nil {
 		if !errors.Is(err, errCancelled) {
-			tray.log.Error("btproxy "+args, "err", err) // its own message box said why
+			tray.log.Error("btproxy "+args[0]+" "+args[1], "err", err) // its own message box said why
 		}
 		return
 	}

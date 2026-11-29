@@ -473,18 +473,24 @@ While the service runs, the tray menu shows its status, starts and stops it, and
 Keep Start with Windows on for the tray to come back at logon; Quit closes the tray only.
 
 From an elevated prompt, `btproxy.exe -service install` and `-service uninstall` do the same without the tray
-(the release build shows the result in a message box). Flags given with install go on the service's command
-line, which any user can read (`sc qc btproxy`): keep keys and passwords in the settings file.
+(the release build shows the result in a message box). Install copies the settings file (`-config`, or yours)
+to the service, and uninstall copies the service's back there. Other flags given with install go on the service's
+command line, except `-tray` and `-log-file`; any user can read it (`sc qc btproxy`), so keep keys and passwords
+in the settings file.
 
 - Service `btproxy` ("btproxy Bluetooth proxy"), LocalSystem, automatic start (delayed), after the Bluetooth
   Support Service. After a failure it is restarted in 2 s, then 5 s, then 10 s for each further one within the
   hour. A restart from the settings page or Home Assistant stops it with an error and counts as one.
-- Settings and log are in `%ProgramData%\btproxy` (`config.json`, `btproxy.log`), limited to SYSTEM and
-  administrators, and readable by the user who installed it (`-service-user` names another). That user may also
-  start and stop it without administrator rights.
+- The service runs a copy of `btproxy.exe` in `%ProgramFiles%\btproxy`, which only administrators may change:
+  it runs as SYSTEM. To update it, untick and tick Run as a service again (or uninstall and install).
+- Settings and log are in `%ProgramData%\btproxy` (`config.json`, `btproxy.log`), owned by administrators,
+  limited to SYSTEM and administrators, and readable by the user who installed it (`-service-user` names
+  another). That user may also start and stop it without administrator rights. Install refuses a
+  `%ProgramData%\btproxy`, or a file in it, that another user owns, or a link.
 - The settings page is on loopback with a token, as from the tray; the service leaves its address in
-  `%ProgramData%\btproxy\ui` for the tray.
-- Install adds a firewall rule `btproxy` for the program; uninstall removes it. The service's files stay.
+  `%ProgramData%\btproxy\ui` for the tray, and keeps it across restarts unless `-ui` sets one.
+- Install adds a firewall rule `btproxy` for the program; uninstall removes it and the copy in
+  `%ProgramFiles%`. The settings and log stay.
 
 Not yet tried on Windows: the service itself. A user reported passive scanning working from a SYSTEM scheduled task
 (session 0, where services run); connecting, notifications, pairing, connection parameters and sleep have not been
