@@ -154,6 +154,9 @@ func runControlTray(a *app) {
 			waitExit(uint32(pid), 20*time.Second)
 		}
 	}
+	// The proxy's settings page address, from the tray that restarted as this one: switching back much later,
+	// the proxy would find the port taken and stop.
+	os.Unsetenv(envUI)
 	_, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(`Local\btproxy tray`))
 	if isAlreadyRunning(err) {
 		os.Exit(0)

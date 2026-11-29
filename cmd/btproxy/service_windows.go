@@ -322,7 +322,7 @@ func firewallRule(exe string, add bool) error {
 		args = []string{"advfirewall", "firewall", "add", "rule", "name=btproxy", "dir=in", "action=allow",
 			"program=" + exe, "enable=yes"}
 	}
-	out, err := exec.Command("netsh", args...).CombinedOutput()
+	out, err := exec.Command(netsh(), args...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}
@@ -331,20 +331,29 @@ func firewallRule(exe string, add bool) error {
 
 // serviceDataDir is %ProgramData%\btproxy, where the service keeps its settings and log.
 func serviceDataDir() string {
-	d := os.Getenv("ProgramData")
-	if d == "" {
-		d = `C:\ProgramData`
-	}
-	return filepath.Join(d, "btproxy")
+	return filepath.Join(knownFolder(windows.FOLDERID_ProgramData, `C:\ProgramData`), "btproxy")
 }
 
 // programDir is %ProgramFiles%\btproxy, where the service's executable is.
 func programDir() string {
-	d := os.Getenv("ProgramFiles")
-	if d == "" {
-		d = `C:\Program Files`
+	return filepath.Join(knownFolder(windows.FOLDERID_ProgramFiles, `C:\Program Files`), "btproxy")
+}
+
+// knownFolder asks Windows for a folder, not the environment: an elevated btproxy gets the user's environment,
+// which the user, and whatever runs as the user, may change.
+func knownFolder(id *windows.KNOWNFOLDERID, fallback string) string {
+	if d, err := windows.KnownFolderPath(id, 0); err == nil && d != "" {
+		return d
 	}
-	return filepath.Join(d, "btproxy")
+	return fallback
+}
+
+// netsh is netsh.exe in the system directory, not wherever PATH finds one first.
+func netsh() string {
+	if d, err := windows.GetSystemDirectory(); err == nil {
+		return filepath.Join(d, "netsh.exe")
+	}
+	return "netsh"
 }
 
 // serviceExe is the service's copy of btproxy.exe, named so that uninstall removes only what install made.
