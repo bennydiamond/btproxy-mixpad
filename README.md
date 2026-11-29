@@ -178,11 +178,11 @@ For a page in LuCI, under Services, Bluetooth proxy, add `luci-app-btproxy`: `ap
 the main package. It is the same package for every instruction set, and took 24 KB of flash on the test router, plus
 `luci-base` if the router has no LuCI.
 
-The page has the settings above, starts and stops the service, shows its recent log, and generates, replaces or
-removes the key in `/etc/btproxy.key`. It shows a new key once, in the browser that generated it, and its access
-rules do not let it read the key file. The key travels the way LuCI's own traffic does, so over plain HTTP unless
-LuCI uses HTTPS. Live figures such as clients and advertisement rate are in Home Assistant's diagnostic sensors, not
-on this page.
+The page has the settings above, starts and stops the service, shows its status and recent log, and generates,
+replaces or removes the key in `/etc/btproxy.key`. It shows a new key once, in the browser that generated it, and
+its access rules do not let it read the key file. The key travels the way LuCI's own traffic does, so over plain
+HTTP unless LuCI uses HTTPS. The status (clients, connections, advertisement rate, scanner, last problem) comes
+from the [status file](#status-file) the service writes to `/var/run/btproxy-status.json`, in RAM.
 
 To install by hand, copy the binary to `/usr/bin/btproxy`,
 [btproxy.init](contrib/openwrt/btproxy.init) to `/etc/init.d/btproxy` and
@@ -343,6 +343,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-config` | Windows: `%LOCALAPPDATA%\btproxy\config.json` | settings file |
 | `-ui` | Windows: 127.0.0.1, free port | settings page address; needs a password, see [Settings page](#settings-page) |
 | `-ui-password`, `-ui-password-file` | | settings page password; also `$BTPROXY_UI_PASSWORD` |
+| `-status-file` | | status as JSON, for scripts and the LuCI page; see [Status file](#status-file) |
 | `-debug` | `false` | debug logging |
 | `-tray` | on when there is no console | Windows tray icon |
 | `-log-file` | | also log to this file (Windows) |
@@ -416,6 +417,20 @@ Windows: a new process).
 - Per-process form token, cross-origin posts refused, nothing external. The Content-Security-Policy blocks
   other origins but allows the page's inline script and style.
 - Plain HTTP: on an untrusted network keep it on 127.0.0.1 and use SSH (`ssh -L 8080:127.0.0.1:8080 router`).
+
+### Status file
+
+`-status-file FILE` writes the status the settings page shows to FILE as JSON every 5 s, and removes it when
+btproxy stops. It is for what cannot reach the settings page, such as the LuCI page, which the OpenWrt service
+feeds with `/var/run/btproxy-status.json`, and scripts. Only the user btproxy runs as can read it.
+
+```json
+{"updated":1764439200,"clients":1,"connections":0,"advert_rate":42.5,"scan_failed":false,
+ "status":[{"key":"Version","value":"0.7.4"},{"key":"Home Assistant","value":"1 client connected"},...]}
+```
+
+`updated` is in Unix seconds: a file more than a few seconds old belongs to a btproxy that hung or was killed.
+`status` holds the settings page's lines, in its order, as text.
 
 The server is a minimal HTTP/1.1 implementation (`net/http` would add about 4 MB; this adds 64 KB, with or
 without `-ui`): one request per connection, 16 KB body, 10 s per exchange, 8 connections.

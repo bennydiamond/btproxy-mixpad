@@ -150,6 +150,9 @@ func settingsTable() []setting {
 			usage: "settings page password, any user name (prefer -ui-password-file or $BTPROXY_UI_PASSWORD)",
 			doc:   "settings page password; also `$BTPROXY_UI_PASSWORD`"},
 		{name: "ui-password-file", def: "", usage: "file holding the settings page password", docWith: "ui-password"},
+		{name: "status-file", def: "",
+			usage: "write the status, as the settings page shows it, to this file as JSON every 5 s; removed on exit",
+			doc:   "status as JSON, for scripts and the LuCI page; see [Status file](#status-file)"},
 		{name: "debug", def: false, usage: "debug logging", section: "Logging", label: "Debug logging"},
 		{name: "tray", def: defaultTray(), usage: "show a tray icon (Windows; default: when there is no console)",
 			goos: "windows", doc: "Windows tray icon", docDefault: "on when there is no console"},
@@ -355,6 +358,9 @@ type app struct {
 	responders []*mdns.Responder
 	uiAddr     string // the settings page's address, once it serves
 	uiToken    string
+
+	statusMu   sync.Mutex
+	statusPath string // -status-file while it is written, "" once removed
 
 	stopOnce sync.Once
 	exit     func(reason string, restart bool) // in place of exiting in stop; set by in-process tests
@@ -617,6 +623,7 @@ func (a *app) stop(reason string, restart bool) {
 		for _, r := range rs {
 			r.Close()
 		}
+		a.removeStatus()
 		serviceExit(restart) // a Windows service stops here, and the service control manager restarts it
 		if restart {
 			err := restartSelf(env) // returns only on failure where the process image is replaced

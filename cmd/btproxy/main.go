@@ -189,6 +189,9 @@ func (a *app) run() {
 	if err := a.startUI(a.str("ui"), uiPassword, tokenLogin); err != nil {
 		fatal(log, "settings page", "err", err)
 	}
+	if path := a.str("status-file"); path != "" {
+		a.startStatusFile(path)
+	}
 	go a.stopOnSignal()
 	startTray(a)
 	fatal(log, "serve", "err", <-served)

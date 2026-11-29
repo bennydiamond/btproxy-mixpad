@@ -1,6 +1,6 @@
 {
 	"luci-app-btproxy": {
-		"description": "Configure and control btproxy. Can replace the encryption key, but not read it.",
+		"description": "Configure and control btproxy, and read its status. Can replace the encryption key, but not read it.",
 		"read": {
 			"uci": [ "btproxy" ],
 			"ubus": {
@@ -10,6 +10,7 @@
 			"file": {
 				"/etc/init.d/btproxy enabled": [ "exec" ],
 				"/sbin/logread -e btproxy": [ "exec" ],
+				"/bin/cat /var/run/btproxy-status.json": [ "exec" ],
 				"/etc/btproxy.key": [ "list" ]
 			}
 		},
