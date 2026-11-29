@@ -133,7 +133,7 @@ func TestPickIcon(t *testing.T) {
 	}
 }
 
-// A saved settings file is for its owner and SYSTEM only, whatever its directory allows.
+// A saved settings file is for this user and SYSTEM only, whatever its directory allows.
 func TestSaveConfigDACL(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
 	for range 2 { // the second save replaces the protected file
@@ -145,7 +145,17 @@ func TestSaveConfigDACL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, want := sd.String(), "(A;;FA;;;OW)(A;;FA;;;SY)"; !strings.HasPrefix(got, "D:P") || !strings.HasSuffix(got, want) {
+	sid, err := currentUserSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As Windows writes it: the runner's SID comes back as LA, the built-in Administrator.
+	wantSD, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + sid + ")(A;;FA;;;SY)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.TrimPrefix(wantSD.String(), "D:P")
+	if got := sd.String(); !strings.HasPrefix(got, "D:P") || !strings.HasSuffix(got, want) {
 		t.Fatalf("DACL %s, want it protected and ending in %s", got, want)
 	}
 	if m, err := loadConfig(path); err != nil || m["encryption-key"] != "k" {

@@ -24,7 +24,7 @@ var (
 	logFile string // -log-file
 
 	defaultConfig = filepath.Join(dataDir(), "config.json")
-	defaultUI     = "127.0.0.1:0" // a free port, opened from the tray
+	defaultUI     = "127.0.0.1:0" // a free port, opened from the tray (the service's from the user's tray)
 	tokenLogin    = true          // the settings page takes a token from the tray in place of a password
 )
 
@@ -40,8 +40,8 @@ func hasConsole() bool {
 	return h != 0
 }
 
-// defaultTray is the -tray default: an icon when there is no console.
-func defaultTray() bool { return !hasConsole() }
+// defaultTray is the -tray default: an icon when there is no console, except in a service, which has no desktop.
+func defaultTray() bool { return !hasConsole() && !inService }
 
 // setPlatformOptions copies the Windows flags into the variables the tray and the log file read.
 func setPlatformOptions(a *app) {
@@ -49,8 +49,12 @@ func setPlatformOptions(a *app) {
 	logFile = a.str("log-file")
 }
 
-// dataDir is %LOCALAPPDATA%\btproxy, where the settings and the log file live.
+// dataDir is %LOCALAPPDATA%\btproxy, where the settings and the log file live; %ProgramData%\btproxy for the
+// service.
 func dataDir() string {
+	if inService {
+		return serviceDataDir()
+	}
 	d := os.Getenv("LOCALAPPDATA")
 	if d == "" {
 		d, _ = os.UserConfigDir()
@@ -61,10 +65,20 @@ func dataDir() string {
 // makeConfigDir creates %LOCALAPPDATA%\btproxy or wherever the settings file goes.
 func makeConfigDir(path string) error { return os.MkdirAll(filepath.Dir(path), 0o755) }
 
-// protectFile gives a file a DACL for its owner and SYSTEM only, not inherited from its directory: Windows
-// ignores the mode os.OpenFile is given.
+// protectFile gives a file a DACL for this process's user and SYSTEM only, not inherited from its directory:
+// Windows ignores the mode os.OpenFile is given. The user, not the owner: a file an elevated btproxy creates
+// (uninstalling the service) belongs to administrators, which the user's own btproxy is not. The service's
+// files keep what %ProgramData%\btproxy gives them (SYSTEM, administrators, and reading for the user who
+// controls it), which install set.
 func protectFile(path string) error {
-	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;OW)(A;;FA;;;SY)")
+	if inService {
+		return nil
+	}
+	sid, err := currentUserSID()
+	if err != nil {
+		return err
+	}
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + sid + ")(A;;FA;;;SY)")
 	if err != nil {
 		return err
 	}
@@ -129,9 +143,19 @@ func oneInstance(log *logx.Logger, listen string) {
 			waitExit(uint32(pid), 20*time.Second)
 		}
 	}
-	name := `Local\btproxy ` + strings.ReplaceAll(listen, `\`, "/")
-	_, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(name))
-	if errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+	// Global, so that a btproxy started in a user's session also finds the service, in session 0. Opening the
+	// service's mutex is denied to other users, which counts as finding it.
+	name := `Global\btproxy ` + strings.ReplaceAll(listen, `\`, "/")
+	h, err := windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(name))
+	// The service, just installed from the tray, waits for the tray's btproxy to make way.
+	for deadline := time.Now().Add(30 * time.Second); inService && isAlreadyRunning(err) && time.Now().Before(deadline); {
+		if h != 0 {
+			windows.CloseHandle(h)
+		}
+		time.Sleep(500 * time.Millisecond)
+		h, err = windows.CreateMutex(nil, false, windows.StringToUTF16Ptr(name))
+	}
+	if isAlreadyRunning(err) {
 		msg := "btproxy is already running (listen " + listen + ")"
 		log.Error(msg)
 		if trayOn {
@@ -142,6 +166,12 @@ func oneInstance(log *logx.Logger, listen string) {
 		log.Warn("single instance check", "err", err)
 	}
 	// The mutex handle stays open until the process exits.
+}
+
+// isAlreadyRunning tells whether CreateMutex found the mutex of another btproxy: it exists, or it is another
+// user's (the service's) and may not be opened.
+func isAlreadyRunning(err error) bool {
+	return errors.Is(err, windows.ERROR_ALREADY_EXISTS) || errors.Is(err, windows.ERROR_ACCESS_DENIED)
 }
 
 // waitExit waits up to timeout for a process to exit.
@@ -155,6 +185,10 @@ func waitExit(pid uint32, timeout time.Duration) {
 }
 
 func startTray(a *app) {
+	if inService {
+		saveUIState(a) // for the tray in the user's session
+		return
+	}
 	if !trayOn {
 		// To the console only: the URL can hold the login token, and the log also goes to a file and to API
 		// clients.
@@ -214,6 +248,9 @@ func messageBox(text string, isError bool) {
 }
 
 func autostartField() (ui.Field, bool) {
+	if inService {
+		return ui.Field{}, false // the service starts with Windows; the Run key would be SYSTEM's
+	}
 	v := "false"
 	if autostartEnabled(autostartValue) {
 		v = "true"

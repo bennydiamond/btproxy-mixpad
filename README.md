@@ -27,10 +27,9 @@ Status: new. In use on an OpenWrt 23.05 router (MT7620A, mipsle, 128 MB RAM, RTL
 - A settings file and an optional password-protected [settings page](#settings-page).
 - Linux: raw advertisements from the HCI monitor, [several adapters](#several-adapters), recovery from hangs and
   adapter loss.
-- Windows: tray icon, Start with Windows, log file ([Windows](#windows)).
+- Windows: tray icon, Start with Windows, log file, [service](#windows-service) ([Windows](#windows)).
 
-Not supported: setting the encryption key from Home Assistant, IPv6 mDNS, running as a Windows service (a scheduled
-task [starts it before logon](#start-before-logon)).
+Not supported: setting the encryption key from Home Assistant, IPv6 mDNS.
 
 ## Compared with other proxies
 
@@ -348,6 +347,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-debug` | `false` | debug logging |
 | `-tray` | on when there is no console | Windows tray icon |
 | `-log-file` | | also log to this file (Windows) |
+| `-service`, `-service-user` | | `install` or `uninstall` the Windows service, see [Windows service](#windows-service) |
 
 ### Backends
 
@@ -440,7 +440,8 @@ without `-ui`): one request per connection, 16 KB body, 10 s per exchange, 8 con
 Windows 11 (tested) and Windows 10 2004+ (untested), pure Go over WinRT. Uses the default adapter, which must support LE and the central
 role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`, `-usb-reset` and `-raw-adverts` have no effect.
 
-- Tray menu: status, Start with Windows, Settings..., Open log, Quit. Quit, logoff and shutdown withdraw mDNS.
+- Tray menu: status, Start with Windows, Run as a service, Settings..., Open log, Quit. Quit, logoff and shutdown
+  withdraw mDNS.
 - Start with Windows writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\btproxy` without flags, so
   settings go in the settings file.
 - The settings page is on by default (127.0.0.1, free port; `-ui ""` turns it off). The tray opens it with a
@@ -476,12 +477,45 @@ Differences from the Linux backends:
 - Other programs' watchers keep the radio scanning during the scan pause. A stopped watcher is restarted
   (checked every 10 s, retried every 5 s).
 
-### Start before logon
+### Windows service
 
-Running as a Windows service is not implemented yet ([design notes](https://github.com/yuzi-co/btproxy/issues/15)).
-A scheduled task that starts at boot as SYSTEM runs btproxy before anyone logs on and keeps it running through
-logoff. A user reported passive scanning working this way on Windows 11 with v0.7.4; connecting and pairing from
-there (session 0) have not been tried.
+btproxy runs from the tray while you are logged on, or as a Windows service, before anyone logs on and through
+logoff. Tick **Run as a service** in the tray menu to switch: Windows asks for administrator rights, the service
+starts with the tray's settings, and the tray then controls it. Untick it to go back; the tray takes the
+service's settings with it.
+
+While the service runs, the tray menu shows its status, starts and stops it, and opens its settings page and log.
+Keep Start with Windows on for the tray to come back at logon; Quit closes the tray only.
+
+From an elevated prompt, `btproxy.exe -service install` and `-service uninstall` do the same without the tray
+(the release build shows the result in a message box). Install copies the settings file (`-config`, or yours)
+to the service, and uninstall copies the service's back there. Other flags given with install go on the service's
+command line, except `-tray` and `-log-file`; any user can read it (`sc qc btproxy`), so keep keys and passwords
+in the settings file.
+
+- Service `btproxy` ("btproxy Bluetooth proxy"), LocalSystem, automatic start (delayed), after the Bluetooth
+  Support Service. After a failure it is restarted in 2 s, then 5 s, then 10 s for each further one within the
+  hour. A restart from the settings page or Home Assistant stops it with an error and counts as one.
+- The service runs a copy, `%ProgramFiles%\btproxy\btproxy-service.exe`, which only administrators may change:
+  it runs as SYSTEM. To update it, untick and tick Run as a service again (or uninstall and install). Install
+  that fails removes the service again.
+- Settings and log are in `%ProgramData%\btproxy` (`config.json`, `btproxy.log`), owned by administrators,
+  limited to SYSTEM and administrators, and readable by the user who installed it (`-service-user` names
+  another). That user may also start and stop it without administrator rights. Install refuses a
+  `%ProgramData%\btproxy`, or a file in it, that another user owns, or a link.
+- The settings page is on loopback with a token, as from the tray; the service leaves its address in
+  `%ProgramData%\btproxy\ui` for the tray, and keeps it across restarts unless `-ui` sets one.
+- Install adds a firewall rule `btproxy` for the program; uninstall removes it and the copy in
+  `%ProgramFiles%`. The settings and log stay.
+
+Not yet tried on Windows: the service itself. A user reported passive scanning working from a SYSTEM scheduled task
+(session 0, where services run); connecting, notifications, pairing, connection parameters and sleep have not been
+tried there.
+
+### Scheduled task
+
+An alternative to the service, and the setup the passive scanning report above comes from
+([#15](https://github.com/yuzi-co/btproxy/issues/15)): a task that starts btproxy at boot as SYSTEM.
 
 In an elevated PowerShell, with `btproxy.exe` in the current directory:
 
