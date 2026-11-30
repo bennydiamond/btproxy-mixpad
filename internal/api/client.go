@@ -353,9 +353,6 @@ func (c *client) listEntitiesRequest(Frame) bool {
 
 func (c *client) subscribeStatesRequest(Frame) bool {
 	c.s.subscribeStates(c)
-	for _, m := range c.s.states() {
-		c.send(m.typ, m.payload)
-	}
 	return true
 }
 

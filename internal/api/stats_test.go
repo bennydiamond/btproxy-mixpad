@@ -3,6 +3,7 @@ package api
 import (
 	"hash/fnv"
 	"math"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -107,6 +108,32 @@ func (tc *testClient) stateOf(id string) float32 {
 	}
 }
 
+// stateBecomes reads states until id has the value want, and returns the latest value read for each entity
+// key, so the states sent just before id in the same push can be checked. A push whose snapshot was taken
+// before the change may arrive first, but pushes keep their order, so the last one sent holds the current
+// value.
+func (tc *testClient) stateBecomes(id string, want float32) map[uint32]float32 {
+	tc.t.Helper()
+	key := entityKey(id)
+	seen := map[uint32]float32{}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		fs := tc.expect(msgSensorStateResponse)
+		k := uint32(fieldValue(fs, 1))
+		v := math.Float32frombits(uint32(fieldValue(fs, 2)))
+		if fieldValue(fs, 3) != 0 {
+			v = float32(math.NaN())
+		}
+		seen[k] = v
+		if k == key && v == want {
+			return seen
+		}
+		if time.Now().After(deadline) {
+			tc.t.Fatalf("%s did not become %v", id, want)
+		}
+	}
+}
+
 // TestSensorStates subscribes to states, then connects once successfully and once not: states are sent on
 // subscribe and after each connect.
 func TestSensorStates(t *testing.T) {
@@ -146,11 +173,10 @@ func TestSensorStates(t *testing.T) {
 	tc.expect(msgBTDeviceConnectionResponse)
 	fail.Store(true)
 	tc.connect()
-	if v := tc.stateOf("connection_attempts"); v != 2 {
+	// The disconnect's own push may have been taken during this connect and arrive after its response.
+	seen := tc.stateBecomes("connection_success_rate", 50)
+	if v := seen[entityKey("connection_attempts")]; v != 2 {
 		t.Errorf("attempts %v, want 2", v)
-	}
-	if v := tc.stateOf("connection_success_rate"); v != 50 {
-		t.Errorf("success rate %v, want 50", v)
 	}
 	if v := tc.stateOf("active_connections"); v != 0 {
 		t.Errorf("active %v, want 0", v)
@@ -218,5 +244,48 @@ func TestEncSensorState(t *testing.T) {
 	fs, _ = fields(encSensorState(1, 0, false))
 	if fieldValue(fs, 3) != 1 {
 		t.Errorf("missing state not set: %+v", fs)
+	}
+}
+
+// TestStatesInOrder pushes states from several goroutines while the connection counters change: a
+// subscribed client must never get a value older than one it has already been sent, or it would keep a
+// stale state until the next push.
+func TestStatesInOrder(t *testing.T) {
+	tc := startServer(t, testAdapter{})
+	tc.send(msgSubscribeStatesRequest, nil)
+	tc.stateOf("connection_attempts") // subscribed: the initial states have been sent
+	const pushers, pushes = 4, 50
+	stop := make(chan struct{})
+	defer close(stop)
+	go func() {
+		var wg sync.WaitGroup
+		for range pushers {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for range pushes {
+					tc.s.stats.connTried.Add(1)
+					tc.s.pushStates()
+				}
+			}()
+		}
+		wg.Wait()
+		// States may be dropped for a client that is behind: push the final value until it arrives.
+		for {
+			select {
+			case <-stop:
+				return
+			case <-time.After(20 * time.Millisecond):
+				tc.s.pushStates()
+			}
+		}
+	}()
+	var last float32
+	for last < pushers*pushes {
+		v := tc.stateOf("connection_attempts")
+		if v < last {
+			t.Fatalf("attempts went back from %v to %v", last, v)
+		}
+		last = v
 	}
 }

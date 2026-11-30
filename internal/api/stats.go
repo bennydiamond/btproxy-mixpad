@@ -227,8 +227,12 @@ func (s *Server) states() []stateMsg {
 }
 
 // pushStates sends every entity's state to the clients subscribed to states. They may be dropped for a
-// client that is behind: the next push brings them again.
+// client that is behind: the next push brings them again. statesMu keeps the pushes in the order of their
+// snapshots: without it, a snapshot taken just before a change could be sent after the one taken just
+// after it, and the client would keep the stale value until the next push.
 func (s *Server) pushStates() {
+	s.statesMu.Lock()
+	defer s.statesMu.Unlock()
 	msgs := s.states()
 	s.fanOut(func(c *client) {
 		if c.statesSubscribed {

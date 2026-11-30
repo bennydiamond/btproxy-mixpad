@@ -73,8 +73,9 @@ type Server struct {
 
 	scanKick chan struct{} // scanner status changed: tell the subscribers
 
-	stats    stats    // see stats.go
-	entities []entity // in the order they are listed; fixed by NewServer
+	stats    stats      // see stats.go
+	statesMu sync.Mutex // orders state snapshots with their sending; taken before mu, never under it
+	entities []entity   // in the order they are listed; fixed by NewServer
 
 	helloTimeout time.Duration // fields so the tests can shorten them
 	setupTimeout time.Duration
@@ -185,11 +186,17 @@ func (s *Server) subscribeAdverts(c *client, on bool) {
 	s.updateScan()
 }
 
-// subscribeStates has c sent the entity states from now on.
+// subscribeStates has c sent the entity states from now on, starting with the current ones. Under statesMu,
+// like pushStates, so a push cannot reach c ahead of an older initial snapshot.
 func (s *Server) subscribeStates(c *client) {
+	s.statesMu.Lock()
+	defer s.statesMu.Unlock()
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	c.statesSubscribed = true
+	s.mu.Unlock()
+	for _, m := range s.states() {
+		c.send(m.typ, m.payload)
+	}
 }
 
 // updateScan starts scanning when the first client subscribes to advertisements and stops after the last
