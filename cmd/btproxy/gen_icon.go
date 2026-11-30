@@ -60,9 +60,9 @@ const (
 	houseBottom, corner   = 0.98, 0.10
 )
 
-// The rune is drawn in a box of runeSize centred at (0.5, runeY), a little above the walls' centre so that
-// its top reaches into the roof.
-const runeSize, runeY = 0.62, 0.58
+// The rune is drawn in a box of runeSize centred at (0.5, runeY): large enough to read at 16 pixels, and
+// high enough that its top reaches well into the roof.
+const runeSize, runeY = 0.84, 0.56
 
 func inHouse(px, py float64) bool {
 	if px < houseLeft || px > houseRight || py < roofApex || py > houseBottom {
