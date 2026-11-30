@@ -1,6 +1,6 @@
 //go:build ignore
 
-// gen_icon draws the tray icon, a white Bluetooth rune on a blue disc, into btproxy.ico (16, 24 and 32
+// gen_icon draws the tray icon, a white Bluetooth rune on a blue house, into btproxy.ico (16, 24 and 32
 // pixels, PNG-compressed). Run: go run gen_icon.go
 package main
 
@@ -52,21 +52,53 @@ var strokes = [][2][2]float64{
 	{{0.70, 0.66}, {0.50, 0.83}},
 }
 
+// The house in the unit square: walls from left to right, a roof from the apex down to the eaves, and the
+// bottom corners rounded.
+const (
+	houseLeft, houseRight = 0.06, 0.94
+	roofApex, eaves       = 0.02, 0.42
+	houseBottom, corner   = 0.98, 0.10
+)
+
+// The rune is drawn in a box of runeSize centred at (0.5, runeY): large enough to read at 16 pixels, and
+// high enough that its top reaches well into the roof.
+const runeSize, runeY = 0.84, 0.56
+
+func inHouse(px, py float64) bool {
+	if px < houseLeft || px > houseRight || py < roofApex || py > houseBottom {
+		return false
+	}
+	if py < eaves { // the roof narrows linearly to the apex
+		half := (houseRight - houseLeft) / 2 * (py - roofApex) / (eaves - roofApex)
+		return math.Abs(px-0.5) <= half
+	}
+	if py > houseBottom-corner {
+		if px < houseLeft+corner {
+			return math.Hypot(px-(houseLeft+corner), py-(houseBottom-corner)) <= corner
+		}
+		if px > houseRight-corner {
+			return math.Hypot(px-(houseRight-corner), py-(houseBottom-corner)) <= corner
+		}
+	}
+	return true
+}
+
 func draw(n int) image.Image {
 	img := image.NewNRGBA(image.Rect(0, 0, n, n))
-	width := math.Max(0.085, 1.4/float64(n)) // stroke width, at least 1.4 pixels
-	const ss = 8                             // samples per axis
+	width := math.Max(0.085, 1.3/(float64(n)*runeSize)) // stroke width in rune units, at least 1.3 pixels
+	const ss = 8                                        // samples per axis
 	for y := 0; y < n; y++ {
 		for x := 0; x < n; x++ {
-			var disc, rune_ float64
+			var house, rune_ float64
 			for sy := 0; sy < ss; sy++ {
 				for sx := 0; sx < ss; sx++ {
 					px := (float64(x) + (float64(sx)+0.5)/ss) / float64(n)
 					py := (float64(y) + (float64(sy)+0.5)/ss) / float64(n)
-					if math.Hypot(px-0.5, py-0.5) <= 0.5 {
-						disc++
+					if inHouse(px, py) {
+						house++
+						rx, ry := (px-0.5)/runeSize+0.5, (py-runeY)/runeSize+0.5
 						for _, s := range strokes {
-							if segDist(px, py, s) <= width/2 {
+							if segDist(rx, ry, s) <= width/2 {
 								rune_++
 								break
 							}
@@ -74,11 +106,11 @@ func draw(n int) image.Image {
 					}
 				}
 			}
-			a := disc / (ss * ss)
+			a := house / (ss * ss)
 			if a == 0 {
 				continue
 			}
-			w := rune_ / disc // share of white within the disc
+			w := rune_ / house // share of white within the house
 			blue := [3]float64{0x15, 0x65, 0xc0}
 			c := func(i int) uint8 { return uint8(math.Round(blue[i]*(1-w) + 255*w)) }
 			img.SetNRGBA(x, y, color.NRGBA{c(0), c(1), c(2), uint8(math.Round(a * 255))})
