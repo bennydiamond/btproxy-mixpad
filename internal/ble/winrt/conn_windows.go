@@ -94,6 +94,9 @@ func (a *Adapter) Connect(addr uint64, addrType uint32, ev ble.Events) (ble.Conn
 		log.Debug("connect failed on the radio, retrying", "retry", n, "err", err)
 	})
 	if err != nil {
+		if errors.Is(err, ble.ErrLinkLost) {
+			c.hintStaleBond()
+		}
 		c.release()
 		if retries > 0 {
 			return nil, fmt.Errorf("%d retries: %w", retries, err)
@@ -726,6 +729,9 @@ func (c *conn) configure(h uint16, ch *char, v gatt.GattClientCharacteristicConf
 		return err
 	}
 	if err := writeResult(ch.c.WriteClientCharacteristicConfigurationDescriptorWithResultAsync(v)); err != nil {
+		if errors.Is(err, errUnreachable) {
+			c.hintStaleBondLocked()
+		}
 		return err
 	}
 	c.setCfg(ch, v)
@@ -807,6 +813,56 @@ func (c *conn) Pair() error {
 		return pairingResult[enumeration.DevicePairingResult](op, err, enumeration.SignatureDevicePairingResult, "pairing",
 			enumeration.DevicePairingResultStatusPaired, enumeration.DevicePairingResultStatusAlreadyPaired)
 	})
+}
+
+// hintStaleBond logs, once per device, that a device Windows holds a bond for keeps failing in the way a key
+// mismatch does: the link drops while connecting, or a CCCD write (which needs encryption on most devices)
+// finds the device unreachable. Windows reports nothing more specific. The usual cause is the device paired
+// again with the same adapter address elsewhere, such as from another operating system on a dual-boot PC, which
+// leaves Windows with the old key. It takes c.ops shared; hintStaleBondLocked is for a caller holding it.
+func (c *conn) hintStaleBond() {
+	if c.begin() != nil {
+		return
+	}
+	defer c.end()
+	c.hintStaleBondLocked()
+}
+
+func (c *conn) hintStaleBondLocked() {
+	if c.dev == nil || c.a.hintedAt(c.addr) {
+		return
+	}
+	paired := false
+	withPairing(c.dev, func(p *enumeration.DeviceInformationPairing) error {
+		paired, _ = p.GetIsPaired()
+		return nil
+	})
+	if paired && c.a.firstHint(c.addr) {
+		c.a.log.Warn("the device is paired in Windows but drops the link or refuses encrypted requests: "+
+			"its key may be stale, for instance after pairing it again from another operating system on this PC; "+
+			"pair it again here or copy the newer key (see the README)", "addr", ble.FormatMAC(c.addr))
+	}
+}
+
+// hintedAt reports whether the stale bond of addr was logged already.
+func (a *Adapter) hintedAt(addr uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.hinted[addr]
+}
+
+// firstHint reports whether addr has not been hinted at yet, and marks it.
+func (a *Adapter) firstHint(addr uint64) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.hinted[addr] {
+		return false
+	}
+	if a.hinted == nil {
+		a.hinted = map[uint64]bool{}
+	}
+	a.hinted[addr] = true
+	return true
 }
 
 // withPairing runs fn with the pairing object of dev, which holds the bond state and the pairing calls.

@@ -508,9 +508,9 @@ in the settings file.
 - Install adds a firewall rule `btproxy` for the program; uninstall removes it and the copy in
   `%ProgramFiles%`. The settings and log stay.
 
-Not yet tried on Windows: the service itself. A user reported passive scanning working from a SYSTEM scheduled task
-(session 0, where services run); connecting, notifications, pairing, connection parameters and sleep have not been
-tried there.
+Tried on Windows 11: install and uninstall from the tray, scanning, connecting, reads and notifications from the
+service (session 0), and starting and stopping it as the user who installed it. Not yet tried there: pairing,
+connection parameters and sleep.
 
 ### Scheduled task
 
@@ -817,6 +817,11 @@ On BlueZ, to pair outside Home Assistant, use `bluetoothctl`, or move a bond: st
 rewrites `info` on exit), copy `/var/lib/bluetooth/<adapter MAC>/<device MAC>/` to the new adapter's directory,
 start `bluetoothd`. Bonds belong to an adapter address, so this only works for the same adapter (such as the same
 stick in another machine). A device can be bonded to several adapters, each paired while it is in pairing mode.
+
+On a PC that boots both Linux and Windows, both share the adapter's address, so pairing a device under one system
+leaves the other with a key the device no longer accepts. On Windows the connect then fails with `link lost while
+connecting`, or the first notification request with `device unreachable`, and btproxy logs a warning about a
+possibly stale key. [docs/dual-boot-pairing.md](docs/dual-boot-pairing.md) shows how to copy the key across.
 
 A bonded device may ignore every other adapter, which then sees HCI reason 0x3e on every connect, whatever the signal.
 A Tion Breezer 4S did, on one test: 52 of 52 links failed from a Raspberry Pi at -39 to -52 dBm, and all 9 worked once

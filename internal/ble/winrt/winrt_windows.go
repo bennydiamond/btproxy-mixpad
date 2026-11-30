@@ -68,6 +68,7 @@ type Adapter struct {
 	check    *time.Timer // checks the running watcher's status
 	conns    map[uint64]*conn
 	uncached map[uint64]bool // devices whose next service discovery bypasses the Windows GATT cache
+	hinted   map[uint64]bool // devices whose possibly stale bond was logged; nil until the first
 }
 
 // scanWatcher is a started advertisement watcher.
