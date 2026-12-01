@@ -26,6 +26,7 @@ func goodSettings() map[string]string {
 		"adv-deny": "", "adv-deny-random": "false", "adapter": "hci0", "agent": "true", "raw-adverts": "auto",
 		"scan-pause-on-connect": "true", "stall-timeout": "3m", "connect-retries": "2", "connect-retry-delay": "1s",
 		"bluetoothd-restart": "", "usb-reset": "false", "bond-dir": "/etc/btproxy", "debug": "false",
+		"update-check": "true",
 	}
 }
 
@@ -284,7 +285,7 @@ func TestSettingsPage(t *testing.T) {
 	csrf := csrfRE.FindStringSubmatch(page)[1]
 
 	form := url.Values{"csrf": {csrf}, "friendly-name": {"After"}, "area": {""}, "listen": {"127.0.0.1:1"},
-		"connections": {"0"}, "scan-mode": {"active"}}
+		"connections": {"0"}, "scan-mode": {"active"}, "update-check": {"true"}}
 	if code, body := fetch(t, base, "POST", "/save", form); code != 400 || !strings.Contains(body, "out of range") {
 		t.Fatalf("invalid save: %d\n%s", code, body)
 	}
