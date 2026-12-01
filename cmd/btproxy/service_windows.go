@@ -136,7 +136,11 @@ func serviceCommand(cmd string, a *app) (string, error) {
 		if err != nil {
 			return "", err
 		}
-		return installService(serviceArgs(a), user, a.configPath)
+		args, err := serviceArgs(a)
+		if err != nil {
+			return "", err
+		}
+		return installService(args, user, a.configPath)
 	case "uninstall":
 		return uninstallService(a.configPath)
 	}
@@ -163,8 +167,35 @@ func serviceUser(given string) (*windows.SID, error) {
 // command line, in the settings table's order, except those that only make sense for the installing process or
 // would point SYSTEM at the user's files: -service, -service-user, -config (copied instead), -tray and
 // -log-file. Values from a settings file stay in that file.
-func serviceArgs(a *app) []string {
-	return append([]string{"-config", serviceConfig()}, cmdlineFlags(a, "service", "service-user", "config", "tray", "log-file")...)
+//
+// Some flags are refused rather than dropped, as the service would not do what was asked without them. A
+// secret on the service's command line can be read by any local user, who may query the service's
+// configuration. A file the service reads or writes must be in %ProgramData%\btproxy, which only
+// administrators may change: elsewhere the user could make it a link, and SYSTEM would write or delete the
+// file it points to.
+func serviceArgs(a *app) ([]string, error) {
+	for _, name := range []string{"encryption-key", "ui-password"} {
+		if a.cmdline[name] {
+			return nil, fmt.Errorf("-%s would be readable by any user on the service's command line: "+
+				"put it in a file in %s and give -%s-file", name, serviceDataDir(), name)
+		}
+	}
+	for _, name := range []string{"encryption-key-file", "ui-password-file", "status-file"} {
+		if p := a.str(name); a.cmdline[name] && p != "" && !inDir(p, serviceDataDir()) {
+			return nil, fmt.Errorf("-%s must be in %s, which only administrators may change: the service runs as "+
+				"SYSTEM", name, serviceDataDir())
+		}
+	}
+	return append([]string{"-config", serviceConfig()}, cmdlineFlags(a, "service", "service-user", "config", "tray", "log-file")...), nil
+}
+
+// inDir tells whether path is inside dir, comparing as Windows does, without case.
+func inDir(path, dir string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	rel, err := filepath.Rel(strings.ToLower(filepath.Clean(dir)), strings.ToLower(filepath.Clean(path)))
+	return err == nil && rel != "." && !strings.HasPrefix(rel, "..")
 }
 
 // cmdlineFlags is the flags given on this command line, as -name=value in the settings table's order, except
