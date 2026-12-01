@@ -11,7 +11,7 @@ logread | grep 'backend chosen'                # OpenWrt
 journalctl -u btproxy | grep 'backend chosen'  # systemd
 ```
 
-`backend=kernel` means there is nothing to do. On `backend=bluez`, the `reason` says why. Releases before 0.5 do not log this line, and they always use BlueZ.
+`backend=kernel` means there is nothing to do. On `backend=bluez`, the `reason` says why.
 
 ## Can this host move?
 
@@ -29,22 +29,9 @@ On OpenWrt that directory is on tmpfs unless you linked it to flash, so without 
 
 Only the first start that finds BlueZ bonds for an adapter copies them. Once the kernel backend has a bond file for the adapter, later BlueZ bonds are not copied.
 
-## OpenWrt: upgrading from 0.4 may move you
-
-The package no longer depends on BlueZ. If `bluez-daemon` came in as this package's dependency, the upgrade removes it, and the router is on the kernel backend when the proxy starts again. You do not need the steps under [Move](#move). Go to [Check it worked](#check-it-worked).
-
-A `bluez-daemon` you installed by name stays, and so does the use of BlueZ.
-
-To stay on BlueZ through the upgrade:
-
-- apk: run `apk add bluez-daemon` before the upgrade.
-- opkg: after the upgrade, run `opkg install bluez-daemon`, `/etc/init.d/bluetoothd enable`, `/etc/init.d/bluetoothd start` and `/etc/init.d/btproxy restart`.
-
-The package upgrade itself has only run in containers with no Bluetooth adapter, on OpenWrt 23.05, 24.10 and 25.12. They check that the upgrade leaves `/var/lib/bluetooth` in place. Copying real bonds has been tried by stopping `bluetoothd` by hand, not straight after a package upgrade.
-
 ## Move
 
-For a host that keeps `bluetoothd` installed: any systemd or Docker host, and a router with BlueZ installed by name. Upgrade to the latest release first, and keep BlueZ installed until the move has worked, so that you can go back quickly.
+For a host that keeps `bluetoothd` installed: any systemd or Docker host, and a router with BlueZ installed. Upgrade to the latest release first, and keep BlueZ installed until the move has worked, so that you can go back quickly.
 
 OpenWrt:
 
@@ -96,7 +83,7 @@ opkg remove bluez-daemon  # 24.10 and older, followed by dbus and the libraries 
 
 On other distributions, remove the `bluez` package if nothing else needs it.
 
-A build with `-tags nobluez` leaves BlueZ and D-Bus out of the binary as well, which saves about 0.6 to 0.7 MiB. Releases up to 0.6.0 include it as `-nobluez` archives, and the [README](../README.md#build) shows how to build it. On an OpenWrt router that is only about 0.2 MB of flash, because the overlay compresses the binary. A `nobluez` build always uses the kernel backend.
+A build with `-tags nobluez` leaves BlueZ and D-Bus out of the binary as well, which saves about 0.6 to 0.7 MiB. The [README](../README.md#build) shows how to build it. On an OpenWrt router that is only about 0.2 MB of flash, because the overlay compresses the binary. A `nobluez` build always uses the kernel backend.
 
 ## Go back
 
