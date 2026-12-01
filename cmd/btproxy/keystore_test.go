@@ -9,6 +9,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/yuzi-co/btproxy/internal/api"
 )
 
 func keyApp(t *testing.T, args ...string) *app {
@@ -21,6 +23,9 @@ func keyApp(t *testing.T, args ...string) *app {
 }
 
 func TestKeySetup(t *testing.T) {
+	if !api.Encryption {
+		t.Skip("built without encryption")
+	}
 	raw := bytes.Repeat([]byte{9}, 32)
 	b64 := base64.StdEncoding.EncodeToString(raw)
 	dir := t.TempDir()

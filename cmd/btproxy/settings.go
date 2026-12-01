@@ -737,7 +737,7 @@ func (p settingsPage) Page() ui.Page {
 		page.ReadOnly = "Read only: start btproxy with -config FILE to save settings from this page."
 	}
 	for _, s := range a.table {
-		if !s.onPage() || !s.forBackend(backend) || s.name == "encryption-key" && !api.Encryption {
+		if !s.onPage() || !s.forBackend(backend) || strings.HasPrefix(s.name, "encryption-") && !api.Encryption {
 			continue
 		}
 		page.Sections = addField(page.Sections, s.section, a.field(s))
