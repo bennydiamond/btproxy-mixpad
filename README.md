@@ -490,8 +490,10 @@ Keep Start with Windows on for the tray to come back at logon; Quit closes the t
 From an elevated prompt, `btproxy.exe -service install` and `-service uninstall` do the same without the tray
 (the release build shows the result in a message box). Install copies the settings file (`-config`, or yours)
 to the service, and uninstall copies the service's back there. Other flags given with install go on the service's
-command line, except `-tray` and `-log-file`; any user can read it (`sc qc btproxy`), so keep keys and passwords
-in the settings file.
+command line, except `-tray` and `-log-file`. Any user can read that command line (`sc qc btproxy`), so install
+refuses `-encryption-key` and `-ui-password`: keep keys in the settings file. It also refuses
+`-encryption-key-file`, `-ui-password-file` and `-status-file` outside `%ProgramData%\btproxy`, as the service runs
+as SYSTEM and a user could turn such a path into a link to any file.
 
 - Service `btproxy` ("btproxy Bluetooth proxy"), LocalSystem, automatic start (delayed), after the Bluetooth
   Support Service. After a failure it is restarted in 2 s, then 5 s, then 10 s for each further one within the
@@ -728,8 +730,10 @@ Integrations can request other parameters on a live connection (aioesphomeapi
 - CCCD writes turn notifications on and off through BlueZ or Windows, and the kernel backend writes the CCCD itself;
   cache clearing keeps bonds.
 - Connecting does not depend on the proxy's scan, so it works in passive mode and during the pause.
-- At most 16 API clients; further connections are closed. A client has 30 s to finish the handshake and send
-  Hello. After that, dead clients are found with TCP keepalive (30 s idle, 3 probes 10 s apart); there is no idle
+- At most 16 API clients, and 4 from one address; further connections are closed. When all 16 slots are taken, a
+  new connection takes the place of the oldest client that has not set up yet (with encryption, finished the
+  handshake; without, sent Hello), so connections that prove nothing cannot keep Home Assistant out. A client has
+  5 s to send Hello or, with encryption, to finish the handshake, and then 30 s for Hello. After that, dead clients are found with TCP keepalive (30 s idle, 3 probes 10 s apart); there is no idle
   timeout.
 - Each client has a 256-message send queue. Advertisements and log lines are dropped once it is half full;
   anything else finding it full closes the client, as does a write over 10 s.
