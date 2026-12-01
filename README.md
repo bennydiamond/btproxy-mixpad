@@ -9,9 +9,9 @@ instead; see [Backends](#backends).
 
 Not related to [conorpp/btproxy](https://github.com/conorpp/btproxy), a Bluetooth man-in-the-middle tool.
 
-In use on an OpenWrt 25.12 router (MT7620A, mipsle, 128 MB RAM, RTL8761B USB stick), a Raspberry Pi 3 (built-in
-adapter, arm64) and Windows 11 (Intel adapter, as a service), with Home Assistant 2026.11. The fake backend passes
-an end-to-end test with `aioesphomeapi`.
+Tested on an OpenWrt router (23.05 and 25.12, MT7620A, mipsle, 128 MB RAM, RTL8761B USB stick), a Raspberry Pi 3
+(built-in adapter, arm64) and Windows 11 (Intel adapter, tray and service), with Home Assistant 2026.11. The fake
+backend passes an end-to-end test with `aioesphomeapi`.
 
 ## Features
 
