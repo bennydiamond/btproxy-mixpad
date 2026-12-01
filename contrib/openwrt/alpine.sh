@@ -5,7 +5,9 @@
 #   contrib/openwrt/alpine.sh [docker run options] -- <command> [arguments]
 set -eu
 
-image=alpine:3.23
+# Pinned by digest, as the release signs the OpenWrt feed in it: a tag can be moved to another image. Update the
+# digest along with the tag.
+image=alpine:3.23@sha256:469c9ea410b9215eaee7976ba6c0639039b444be8e5d638f7abbada189971eb2
 
 # The image goes where the caller put "--", between the options and the command: each argument is moved to the end
 # in turn, so the list keeps its order.
