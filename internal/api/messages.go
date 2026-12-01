@@ -68,6 +68,9 @@ const (
 	msgBTSetConnParamsResponse          = 146
 	msgDeviceCapabilitiesRequest        = 149
 	msgDeviceCapabilitiesResponse       = 150
+	msgListEntitiesUpdateResponse       = 116
+	msgUpdateStateResponse              = 117
+	msgUpdateCommandRequest             = 118
 )
 
 // API version this server speaks (ESPHome 2026.x).

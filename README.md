@@ -318,6 +318,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-friendly-name` | the name | friendly name |
 | `-area` | | suggested area |
 | `-mac` | first interface MAC that is neither locally administered nor a hypervisor's | unique id Home Assistant keys the device on |
+| `-update-check` | `true` | see [Updates](#updates) |
 | `-listen` | `:6053` | API address; see [several adapters](#several-adapters) |
 | `-mdns` | `true` | advertise over mDNS |
 | `-mdns-iface` | all up IPv4 interfaces except container, VM, VPN | comma-separated, see [mDNS](#mdns) |
@@ -845,6 +846,24 @@ These apply to one adapter, except that a restart restarts the whole proxy.
 The buttons are disabled by default in Home Assistant. Without an [encryption](#encryption) key any host that can
 reach the API can use them, as it can the rest of the API. Do not press Restart proxy from an automation that
 triggers on the proxy's own problems: that can restart it in a loop.
+
+### Updates
+
+A Firmware update entity shows the installed version and the latest release, with a link to its notes and the
+command that upgrades this install, such as `sudo apt update && sudo apt install --only-upgrade btproxy`. Where "latest" comes from:
+
+- Windows: GitHub's releases API, 2 minutes after start and then daily, hourly until a check has succeeded. The
+  request sends `btproxy/<version>` as its user agent and nothing else about the proxy.
+- Debian, Ubuntu and Raspberry Pi OS: the list of btproxy's apt repository that the last `apt update` downloaded,
+  read every hour. The proxy makes no request of its own, so the entity knows a release once `apt update` has run.
+- OpenWrt 24.10 and older, with btproxy's feed set up: the feed's list from the last `opkg update`, the same
+  way. OpenWrt keeps that list in RAM, so after a reboot the entity is unknown until `opkg update` runs again.
+- Elsewhere there is no entity: OpenWrt 25.12 (apk keeps its index in a binary format), Fedora, Docker, an archive
+  or `go install`, and builds without a version.
+
+Refreshing the entity in Home Assistant checks at once, at most once a minute. Home Assistant shows an Install
+button on every device's update entity, but the proxy cannot install itself: pressing it only logs the upgrade
+command. `-update-check=false` removes the entity, and on Windows the request to GitHub.
 
 ## Bonded devices
 

@@ -140,6 +140,14 @@ func (a *app) run() {
 	if err != nil {
 		fatal(log, "adapters", "err", err)
 	}
+	// The update entity, one source for every node; nil (an interface without a value) leaves it out.
+	var updates api.UpdateSource
+	var updr *updater
+	var servers []*api.Server
+	if src, ok := platformUpdateSource(); ok && updateWanted(version, a.boolean("update-check")) {
+		updr = newUpdater(version, src, log)
+		updates = updr
+	}
 	var responders []*mdns.Responder
 	macs := map[string]string{}
 	served := make(chan error, len(nodes))
@@ -185,7 +193,7 @@ func (a *app) run() {
 			Name: n.name, FriendlyName: n.friendly, MAC: m, SuggestedArea: a.str("area"),
 			Version: esphomeVersion, ProjectVersion: version, MaxConnections: a.integer("connections"), ScanMode: mode,
 			Logs: a.logs, Backend: backend, Adapter: n.adapter,
-			EncryptionKey: key, SetKey: setKey, AdvFilter: advFilter,
+			EncryptionKey: key, SetKey: setKey, AdvFilter: advFilter, Update: updates,
 			Restart: func() { a.stop("restart requested through the API", true) },
 			LastProblem: func() string {
 				line, _ := a.problems.lastProblem()
@@ -193,11 +201,20 @@ func (a *app) run() {
 			},
 		}, adapter, nlog)
 		a.addNode(n.name, adapter, l, srv)
+		servers = append(servers, srv)
 		go func() { served <- srv.Serve(l) }()
 	}
 	a.mu.Lock()
 	a.responders = responders
 	a.mu.Unlock()
+	if updr != nil {
+		updr.onChange = func() {
+			for _, s := range servers {
+				s.PushStates()
+			}
+		}
+		go updr.run(nil) // until the process ends
+	}
 	if err := a.startUI(a.str("ui"), uiPassword, tokenLogin); err != nil {
 		fatal(log, "settings page", "err", err)
 	}
