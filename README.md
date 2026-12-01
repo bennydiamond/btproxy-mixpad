@@ -849,14 +849,15 @@ triggers on the proxy's own problems: that can restart it in a loop.
 
 ### Updates
 
-A Firmware update entity shows the installed version and the latest release, with a link to it and the command
-that upgrades this install. Where "latest" comes from:
+A Firmware update entity shows the installed version and the latest release, with a link to its notes and the
+command that upgrades this install, such as `sudo apt update && sudo apt install --only-upgrade btproxy`. Where "latest" comes from:
 
-- Windows: GitHub's releases API, 2 minutes after start and then daily. The request sends `btproxy/<version>` as
-  its user agent and nothing else about the proxy.
+- Windows: GitHub's releases API, 2 minutes after start and then daily, hourly until a check has succeeded. The
+  request sends `btproxy/<version>` as its user agent and nothing else about the proxy.
 - Debian, Ubuntu and Raspberry Pi OS: the list of btproxy's apt repository that the last `apt update` downloaded,
   read every hour. The proxy makes no request of its own, so the entity knows a release once `apt update` has run.
-- OpenWrt 24.10 and older: the feed's list from the last `opkg update`, the same way.
+- OpenWrt 24.10 and older, with btproxy's feed set up: the feed's list from the last `opkg update`, the same
+  way. OpenWrt keeps that list in RAM, so after a reboot the entity is unknown until `opkg update` runs again.
 - Elsewhere there is no entity: OpenWrt 25.12 (apk keeps its index in a binary format), Fedora, Docker, an archive
   or `go install`, and builds without a version.
 

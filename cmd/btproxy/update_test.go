@@ -80,9 +80,25 @@ func TestUpdaterCheckRateLimited(t *testing.T) {
 	if f.calls != 2 || *changes != 1 {
 		t.Fatalf("fetches %d, changes %d; want 2 and 1", f.calls, *changes)
 	}
-	// A source's own URL and notes are kept, after the upgrade command.
-	if _, url, notes, _ := u.Latest(); url != "https://x/r" || !strings.HasSuffix(notes, "notes") {
+	// A source's own URL is kept. The notes are only the upgrade command: Home Assistant shows 255 characters
+	// of them, which would cut a release's own notes off mid-text.
+	if _, url, notes, _ := u.Latest(); url != "https://x/r" || notes != "Upgrade with: opkg upgrade btproxy" {
 		t.Errorf("url %q, notes %q", url, notes)
+	}
+}
+
+// Until the first check succeeds, it is retried hourly even where the interval is a day: a PC that starts
+// offline would show nothing for a day otherwise.
+func TestUpdaterRetriesSoonerWhileUnknown(t *testing.T) {
+	f := &fakeFetch{results: []update.Release{{Version: "0.8.0"}}, errs: []error{nil}}
+	u, _, _ := testUpdater(f)
+	u.src.every = 24 * time.Hour
+	if got := u.nextWait(); got != time.Hour {
+		t.Errorf("wait while unknown %v, want 1h", got)
+	}
+	u.poll(context.Background(), false)
+	if got := u.nextWait(); got != 24*time.Hour {
+		t.Errorf("wait once known %v, want 24h", got)
 	}
 }
 

@@ -13,6 +13,7 @@ const (
 	checkMinInterval = time.Minute      // Home Assistant's refresh checks at most this often
 	fetchTimeout     = 30 * time.Second // for one check
 	releaseTagURL    = "https://github.com/yuzi-co/btproxy/releases/tag/v"
+	retryUnknown     = time.Hour // between timed checks until one succeeds
 )
 
 // updateSrc is where the latest release comes from on this platform.
@@ -77,13 +78,15 @@ func (u *updater) run(stop <-chan struct{}) {
 		case <-stop:
 			return
 		case <-t.C:
-			t.Reset(u.src.every)
 		case <-u.checkNow:
 			manual = true
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), fetchTimeout)
 		u.poll(ctx, manual)
 		cancel()
+		if !manual {
+			t.Reset(u.nextWait())
+		}
 	}
 }
 
@@ -110,11 +113,9 @@ func (u *updater) poll(ctx context.Context, manual bool) {
 	if r.URL == "" {
 		r.URL = releaseTagURL + r.Version
 	}
-	notes := "Upgrade with: " + u.src.howto
-	if r.Notes != "" {
-		notes += "\n\n" + r.Notes
-	}
-	r.Notes = notes
+	// Only the upgrade command: Home Assistant shows 255 characters of the notes, which would cut a release's own
+	// notes off mid-text. The link leads to them.
+	r.Notes = "Upgrade with: " + u.src.howto
 	u.mu.Lock()
 	changed := !u.ok || u.latest != r
 	u.latest, u.ok = r, true
@@ -123,4 +124,15 @@ func (u *updater) poll(ctx context.Context, manual bool) {
 		u.log.Info("latest release", "version", r.Version, "source", u.src.name)
 		u.onChange()
 	}
+}
+
+// nextWait is the time to the next timed check: the source's interval, but at most retryUnknown until a check
+// has succeeded.
+func (u *updater) nextWait() time.Duration {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if !u.ok {
+		return min(u.src.every, retryUnknown)
+	}
+	return u.src.every
 }
