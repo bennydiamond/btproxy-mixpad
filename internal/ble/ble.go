@@ -273,3 +273,9 @@ func ParseMAC(s string) (uint64, error) {
 	}
 	return a, nil
 }
+
+// Bonder is implemented by adapters that keep bonds, which belong to the adapter's address: a bonded device
+// can only connect encrypted through the adapter that holds its keys.
+type Bonder interface {
+	Bonded(addr uint64) bool
+}

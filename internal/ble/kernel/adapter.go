@@ -406,6 +406,9 @@ func (a *Adapter) AdvertSource() string { return "HCI monitor" }
 // ScanSetting implements ble.ScanSettinger.
 func (a *Adapter) ScanSetting() string { return a.scan.Setting() }
 
+// Bonded implements ble.Bonder: whether the bond store has a long term key for the device.
+func (a *Adapter) Bonded(addr uint64) bool { return a.bonds.has(addr) }
+
 // Recoveries implements ble.RecoveryCounter: the power cycles and USB resets the supervisor did.
 func (a *Adapter) Recoveries() uint64 { return a.recoveries.Load() }
 
