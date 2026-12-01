@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"net"
 	"testing"
 	"time"
 
@@ -16,11 +17,12 @@ import (
 func TestClientLimit(t *testing.T) {
 	l := newPipeListener()
 	s := NewServer(Config{Name: "test"}, testAdapter{}, logx.Discard())
+	s.perHostMax = maxClients // the pipe clients all come from one host
 	go s.Serve(l)
 	t.Cleanup(func() { l.Close() })
-	first := l.dial(t)
+	first := hello(t, l.dial(t))
 	for range maxClients - 1 {
-		l.dial(t)
+		hello(t, l.dial(t))
 	}
 	waitFor(t, "all clients", func() bool { return clientCount(s) == maxClients })
 
@@ -33,6 +35,74 @@ func TestClientLimit(t *testing.T) {
 	waitFor(t, "a free slot", func() bool { return clientCount(s) == maxClients-1 })
 	l.dial(t)
 	waitFor(t, "the slot used again", func() bool { return clientCount(s) == maxClients })
+}
+
+// hello sends a HelloRequest and waits for the answer, so the client has set up.
+func hello(t *testing.T, c net.Conn) net.Conn {
+	t.Helper()
+	if _, err := c.Write(AppendFrame(nil, msgHelloRequest, nil)); err != nil {
+		t.Fatal(err)
+	}
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if f, err := ReadFrame(bufio.NewReader(c)); err != nil || f.Type != msgHelloResponse {
+		t.Fatalf("hello: got %v, %v", f.Type, err)
+	}
+	c.SetReadDeadline(time.Time{})
+	return c
+}
+
+// closed tells whether the server has closed c, waiting up to 5 s.
+func closed(c net.Conn) bool {
+	c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	_, err := c.Read(make([]byte, 1))
+	return errors.Is(err, io.EOF)
+}
+
+// One host cannot take more than its share of the slots.
+func TestClientLimitPerHost(t *testing.T) {
+	l := newPipeListener()
+	s := NewServer(Config{Name: "test"}, testAdapter{}, logx.Discard())
+	go s.Serve(l)
+	t.Cleanup(func() { l.Close() })
+	for range maxClientsPerHost {
+		hello(t, l.dial(t))
+	}
+	if !closed(l.dial(t)) {
+		t.Fatal("over the per-host limit: want the connection closed")
+	}
+	if n := clientCount(s); n != maxClientsPerHost {
+		t.Fatalf("%d clients, want %d", n, maxClientsPerHost)
+	}
+}
+
+// With every slot taken, a new client takes the place of the oldest one that has not set up, and is refused
+// when all have.
+func TestClientLimitEvictsUnproved(t *testing.T) {
+	l := newPipeListener()
+	s := NewServer(Config{Name: "test"}, testAdapter{}, logx.Discard())
+	s.perHostMax = maxClients + 1
+	go s.Serve(l)
+	t.Cleanup(func() { l.Close() })
+	var silent []net.Conn
+	for i := range maxClients {
+		c := l.dial(t)
+		if i%2 == 0 {
+			hello(t, c)
+		} else {
+			silent = append(silent, c)
+		}
+	}
+	waitFor(t, "all clients", func() bool { return clientCount(s) == maxClients })
+	for i := range silent {
+		hello(t, l.dial(t)) // takes a silent client's place
+		if !closed(silent[i]) {
+			t.Fatalf("silent client %d: want it dropped for the new one", i)
+		}
+	}
+	waitFor(t, "the slots full of set-up clients", func() bool { return clientCount(s) == maxClients })
+	if !closed(l.dial(t)) {
+		t.Fatal("all clients set up: want the new connection closed")
+	}
 }
 
 // A client that says nothing is dropped after helloTimeout, well before setupTimeout, so connections that never
