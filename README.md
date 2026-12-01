@@ -99,15 +99,7 @@ Windows), then see [Deploy](#deploy) below. With Go 1.27.4 or newer: `go install
 
 Install the package for your router's instruction set: `mipsle` (such as MT7620 and MT7621), `armv7`, `arm64` or
 `amd64`. There is no build for big-endian MIPS, which includes ath79. The dependency, the kernel's Bluetooth support,
-comes from OpenWrt's feeds, and the service starts straight away. BlueZ is no longer installed with it.
-
-**Upgrading from 0.4 removes BlueZ and moves the router to the kernel backend**, if BlueZ came in as this package's
-dependency: both package managers remove `bluez-daemon` as no longer needed. Bonds stay and are copied on the first
-start, though `/var/lib/bluetooth` must be on flash for that, as described below. A `bluez-daemon` you installed by
-name stays, and so does the use of BlueZ. To keep BlueZ, on apk run `apk add bluez-daemon` before the upgrade; on opkg
-run `opkg install bluez-daemon` after it, then `/etc/init.d/bluetoothd enable`, `/etc/init.d/bluetoothd start` and
-`/etc/init.d/btproxy restart`. opkg leaves `dbus` and some libraries behind, which `opkg remove` can clear. See
-[Moving from BlueZ](docs/migrating-from-bluez.md).
+comes from OpenWrt's feeds, and the service starts straight away. BlueZ is not needed.
 
 OpenWrt 25.12 and newer, from the signed feed (replace `mipsle` with your instruction set):
 
@@ -291,9 +283,8 @@ Sizes: arm64 4.4 MiB, armv7 4.6 MiB, amd64 4.7 MiB, mipsle 5.2 MiB, Windows 3.7 
 `-H windowsgui` the Windows binary is a console program that logs like on Linux, with no tray.
 
 `-tags nobluez` leaves out BlueZ and D-Bus and makes `kernel` the default backend: arm64 3.8 MiB, armv7 3.9 MiB,
-amd64 4.1 MiB, mipsle 4.5 MiB. Releases up to 0.6.0 had these as `btproxy-linux-<arch>-nobluez.tar.gz`. Later
-releases leave them out: on an OpenWrt router the saving is only about 0.2 MB of flash, and the regular build will
-lose BlueZ too once its support goes.
+amd64 4.1 MiB, mipsle 4.5 MiB. Releases do not include these builds: on an OpenWrt router the saving is only about
+0.2 MB of flash.
 
 `-tags nonoise` leaves out API encryption (about 0.3 MiB less on mipsle, 4.9 MiB); such a build refuses to start when
 given a key:
