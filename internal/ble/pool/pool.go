@@ -26,6 +26,7 @@ type Adapter struct {
 	slots   int // connections each member takes
 	log     *logx.Logger
 	now     func() time.Time // for the tests
+	picked  func()           // for the tests: runs after the candidates are picked
 
 	mu     sync.Mutex
 	seen   map[uint64]*sighting
@@ -35,8 +36,20 @@ type Adapter struct {
 	conns  map[uint64]*conn // by device address
 }
 
-// New pools members, each taking at most slots connections. The first member's address is the pool's.
-func New(members []Member, slots int, log *logx.Logger) *Adapter {
+// New pools members, each taking at most slots connections. The first member's address is the pool's. It counts
+// bluetoothd restarts (ble.RestartCounter) only when a member does, so a pool of kernel adapters gets no such
+// sensor stuck at 0.
+func New(members []Member, slots int, log *logx.Logger) ble.Adapter {
+	p := newPool(members, slots, log)
+	for _, m := range members {
+		if _, ok := m.Adapter.(ble.RestartCounter); ok {
+			return restartCounting{p}
+		}
+	}
+	return p
+}
+
+func newPool(members []Member, slots int, log *logx.Logger) *Adapter {
 	return &Adapter{members: members, slots: slots, log: log, now: time.Now,
 		seen: map[uint64]*sighting{}, active: make([]int, len(members)), failed: make([]time.Time, len(members)), conns: map[uint64]*conn{}}
 }
@@ -84,26 +97,37 @@ func (p *Adapter) Connect(addr uint64, addrType uint32, ev ble.Events) (ble.Conn
 	p.mu.Lock()
 	order, bonded := p.candidates(addr, bondedTo, p.now())
 	p.mu.Unlock()
-	if len(order) == 0 {
+	if p.picked != nil {
+		p.picked()
+	}
+	if len(order) == 0 && bonded {
+		return nil, fmt.Errorf("device is bonded to %s, which has no free connection slot", p.members[bondedTo].Name)
+	} else if len(order) == 0 {
 		return nil, errors.New("no adapter has a free connection slot")
 	}
-	if !bonded && len(order) > 2 {
-		order = order[:2]
+	tries := 2 // a slot another connect took in the meantime does not count
+	if bonded {
+		tries = 1
 	}
 	var err error
-	for n, i := range order {
-		if n > 0 {
+	last := -1 // the member of the last real attempt
+	for _, i := range order {
+		if last >= 0 {
 			if ev.Withdrawn != nil && ev.Withdrawn() {
 				break
 			}
 			p.log.Info("connect failed, trying another adapter", "addr", ble.FormatMAC(addr),
-				"failed", p.members[order[n-1]].Name, "next", p.members[i].Name, "err", err)
+				"failed", p.members[last].Name, "next", p.members[i].Name, "err", err)
 		}
 		var c ble.Conn
 		if c, err = p.connect(i, addr, addrType, ev); err == nil {
 			return c, nil
 		}
-		if bonded {
+		if errors.Is(err, errSlotTaken) {
+			continue
+		}
+		last = i
+		if tries--; tries == 0 {
 			break
 		}
 	}
@@ -115,7 +139,7 @@ func (p *Adapter) connect(i int, addr uint64, addrType uint32, ev ble.Events) (b
 	p.mu.Lock()
 	if p.active[i] >= p.slots { // taken since the candidates were picked
 		p.mu.Unlock()
-		return nil, fmt.Errorf("%s has no free connection slot", p.members[i].Name)
+		return nil, fmt.Errorf("%s: %w", p.members[i].Name, errSlotTaken)
 	}
 	p.active[i]++
 	p.mu.Unlock()
@@ -265,8 +289,12 @@ func (p *Adapter) OnScanStatus(fn func(ble.ScanStatus)) {
 	}
 }
 
+// restartCounting is a pool with a member that counts bluetoothd restarts.
+type restartCounting struct{ *Adapter }
+
 // Restarts implements ble.RestartCounter, summed over the members.
-func (p *Adapter) Restarts() uint64 {
+func (r restartCounting) Restarts() uint64 {
+	p := r.Adapter
 	var n uint64
 	for _, m := range p.members {
 		if rc, ok := m.Adapter.(ble.RestartCounter); ok {
@@ -320,14 +348,19 @@ func (p *Adapter) AdvertSource() string {
 	})
 }
 
-// ScanSetting implements ble.ScanSettinger, per member.
+// ScanSetting implements ble.ScanSettinger, per member, marking a member whose scan failed: the pool runs on while
+// another member scans, so this is where Home Assistant sees it.
 func (p *Adapter) ScanSetting() string {
 	return p.describe(func(a ble.Adapter) (string, bool) {
 		s, ok := a.(ble.ScanSettinger)
 		if !ok {
 			return "", false
 		}
-		return s.ScanSetting(), true
+		t := s.ScanSetting()
+		if ms, ok := a.(ble.ModeScanner); ok && ms.ScanStatus().State == ble.ScanFailed {
+			t += " (failed)"
+		}
+		return t, true
 	})
 }
 
@@ -340,3 +373,6 @@ func (p *Adapter) describe(text func(ble.Adapter) (string, bool)) string {
 	}
 	return strings.Join(parts, ", ")
 }
+
+// errSlotTaken is a member whose last free slot another connect took after the candidates were picked.
+var errSlotTaken = errors.New("no free connection slot")

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"strings"
@@ -111,5 +112,21 @@ func TestUpdateWanted(t *testing.T) {
 		if got := updateWanted(c.version, c.enabled); got != c.want {
 			t.Errorf("updateWanted(%q, %v) = %v", c.version, c.enabled, got)
 		}
+	}
+}
+
+// Install logs the upgrade command at most once a minute, however often the button is pressed.
+func TestInstallLogRateLimited(t *testing.T) {
+	var buf bytes.Buffer
+	u, _, now := testUpdater(&fakeFetch{})
+	u.log = logx.New(&buf, logx.LevelInfo, nil)
+	u.Install()
+	u.Install()
+	*now = now.Add(30 * time.Second)
+	u.Install()
+	*now = now.Add(31 * time.Second)
+	u.Install()
+	if n := strings.Count(buf.String(), "not supported"); n != 2 {
+		t.Errorf("%d log lines, want 2:\n%s", n, buf.String())
 	}
 }

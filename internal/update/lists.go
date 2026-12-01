@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"compress/gzip"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -50,21 +51,27 @@ func FromList(path string) (string, error) {
 }
 
 // FromAptLists returns the highest btproxy version in the lists apt keeps in dir from btproxy's own repository,
-// whose file names carry its URL; "" when there are none.
+// whose file names carry its URL; "" when there are none. A list that cannot be read is skipped; only every list
+// failing is an error.
 func FromAptLists(dir string) (string, error) {
 	paths, err := filepath.Glob(filepath.Join(dir, "*btproxy*_Packages*"))
 	if err != nil {
 		return "", err
 	}
 	best := ""
+	var errs []error
 	for _, p := range paths {
 		v, err := FromList(p)
-		if err != nil {
-			return "", err
+		if err != nil { // skipped: the other lists may still have it
+			errs = append(errs, err)
+			continue
 		}
 		if v != "" && (best == "" || Compare(v, best) > 0) {
 			best = v
 		}
+	}
+	if len(errs) == len(paths) && len(errs) > 0 {
+		return "", errors.Join(errs...)
 	}
 	return best, nil
 }

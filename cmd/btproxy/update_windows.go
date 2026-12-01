@@ -17,6 +17,6 @@ func platformUpdateSource() (updateSrc, bool) {
 			return update.FromGitHub(ctx, c, update.GitHubLatest, "btproxy/"+version)
 		},
 		first: 2 * time.Minute, every: 24 * time.Hour,
-		howto: "download btproxy.exe from the release and replace this one; for the service, then choose Update service in the tray",
+		howto: "quit btproxy in the tray, replace btproxy.exe with the one from the release and start it again; for the service, then choose Update service in the tray",
 	}, true
 }

@@ -3,11 +3,13 @@ package pool
 import (
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
+	"github.com/yuzi-co/btproxy/internal/ble/fake"
 	"github.com/yuzi-co/btproxy/internal/logx"
 )
 
@@ -156,7 +158,7 @@ func (c *clock) add(d time.Duration) { c.mu.Lock(); c.t = c.t.Add(d); c.mu.Unloc
 func newTest(t *testing.T, slots int) (*Adapter, *stub, *stub, *clock) {
 	t.Helper()
 	a, b := newStub(0x1), newStub(0x2)
-	p := New([]Member{{"hci0", a}, {"hci1", b}}, slots, logx.Discard())
+	p := newPool([]Member{{"hci0", a}, {"hci1", b}}, slots, logx.Discard())
 	c := &clock{t: time.Unix(1_000_000, 0)}
 	p.now = c.now
 	return p, a, b, c
@@ -180,7 +182,6 @@ var _ interface {
 	ble.ModeScanner
 	ble.ConnParamsSetter
 	ble.ConnParamsSupport
-	ble.RestartCounter
 	ble.RecoveryCounter
 	ble.StackRestarter
 	ble.AdvertSourcer
@@ -419,8 +420,9 @@ func TestScanStatusAny(t *testing.T) {
 func TestCountersSummed(t *testing.T) {
 	p, a, b, _ := newTest(t, 3)
 	a.restarts, b.restarts, a.recoveries, b.recoveries = 1, 2, 3, 4
-	if p.Restarts() != 3 || p.Recoveries() != 7 {
-		t.Errorf("restarts %d, recoveries %d", p.Restarts(), p.Recoveries())
+	rc := New(p.members, 3, logx.Discard()).(ble.RestartCounter)
+	if rc.Restarts() != 3 || p.Recoveries() != 7 {
+		t.Errorf("restarts %d, recoveries %d", rc.Restarts(), p.Recoveries())
 	}
 }
 
@@ -503,5 +505,59 @@ func TestFailedMemberGoesLast(t *testing.T) {
 	p.Connect(dev+1, 0, ble.Events{})
 	if len(b.connected()) != 2 {
 		t.Errorf("B not first again after a minute: A %v, B %v", a.connected(), b.connected())
+	}
+}
+
+// Losing a slot to a connect that started at the same time is not a failed attempt: the connect still gets two
+// real tries among the other members.
+func TestSlotRaceNotAnAttempt(t *testing.T) {
+	a, b, c := newStub(0x1), newStub(0x2), newStub(0x3)
+	p := newPool([]Member{{"hci0", a}, {"hci1", b}, {"hci2", c}}, 1, logx.Discard())
+	scanning(t, p)
+	b.advert(dev, -40)
+	c.advert(dev, -50)
+	a.advert(dev, -60)
+	c.connectErr = errors.New("radio")
+	p.picked = func() { p.active[1] = 1 } // another connect takes B's slot in between
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(b.connected()) != 0 || len(c.connected()) != 1 || len(a.connected()) != 1 {
+		t.Errorf("A %v, B %v, C %v", a.connected(), b.connected(), c.connected())
+	}
+}
+
+func TestBondedFullSaysWhy(t *testing.T) {
+	p, a, _, _ := newTest(t, 1)
+	a.bonded[dev] = true
+	p.active[0] = 1
+	_, err := p.Connect(dev, 0, ble.Events{})
+	if err == nil || !strings.Contains(err.Error(), "bonded to hci0") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// Without a member that counts bluetoothd restarts (a kernel-only pool), the pool does not offer the counter,
+// so Home Assistant gets no sensor stuck at 0.
+func TestRestartCounterOnlyWithMembersThatCount(t *testing.T) {
+	plain := New([]Member{{"hci0", &fake.Adapter{}}}, 3, logx.Discard())
+	if _, ok := plain.(ble.RestartCounter); ok {
+		t.Error("restart counter without a member that has one")
+	}
+	counting := New([]Member{{"hci0", newStub(1)}}, 3, logx.Discard())
+	if _, ok := counting.(ble.RestartCounter); !ok {
+		t.Error("no restart counter")
+	}
+}
+
+// A member whose scan failed says so in the scan setting sensor, which is where a pool still running on the
+// other members shows it.
+func TestScanSettingShowsFailedMember(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	a.source, b.source = "x", "y"
+	a.setStatus(ble.ScanStatus{State: ble.ScanFailed})
+	b.setStatus(ble.ScanStatus{State: ble.ScanRunning})
+	if got := p.ScanSetting(); got != "hci0: x scan (failed), hci1: y scan" {
+		t.Errorf("setting %q", got)
 	}
 }

@@ -147,9 +147,11 @@ func (a *app) run() {
 	var updates api.UpdateSource
 	var updr *updater
 	var servers []*api.Server
-	if src, ok := platformUpdateSource(); ok && updateWanted(version, a.boolean("update-check")) {
-		updr = newUpdater(version, src, log)
-		updates = updr
+	if updateWanted(version, a.boolean("update-check")) { // before the source, which reads the package lists
+		if src, ok := platformUpdateSource(); ok {
+			updr = newUpdater(version, src, log)
+			updates = updr
+		}
 	}
 	var responders []*mdns.Responder
 	macs := map[string]string{}
