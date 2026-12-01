@@ -10,8 +10,11 @@ version only.
 ## What to expect from btproxy
 
 - Without an encryption key the API has no authentication: any host that can reach the port can use the proxy,
-  including bonded devices, unpair devices and read its logs. Use a key unless the network is trusted. See
-  [Encryption](README.md#encryption).
+  including bonded devices, unpair devices and read its logs, and it can take all the client slots. Use a key
+  unless the network is trusted. See [Encryption](README.md#encryption).
 - The settings page uses plain HTTP. On an untrusted network keep it on 127.0.0.1 and use an SSH tunnel. See
   [Settings page](README.md#settings-page).
 - The proxy forwards radio traffic from anything in range. Devices and advertisements are untrusted input.
+- On OpenWrt, access to the LuCI page amounts to root: it sets a command and flags that btproxy runs with as root.
+- The Windows service runs as SYSTEM. The user who installed it may start and stop it and read its settings and
+  log; only administrators may change them. See [Windows service](README.md#windows-service).

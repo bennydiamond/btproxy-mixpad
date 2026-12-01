@@ -180,8 +180,9 @@ the main package. It is the same package for every instruction set, and took 24 
 
 The page has the settings above, starts and stops the service, shows its status and recent log, and generates,
 replaces or removes the key in `/etc/btproxy.key`. It shows a new key once, in the browser that generated it, and
-its access rules do not let it read the key file. The key travels the way LuCI's own traffic does, so over plain
-HTTP unless LuCI uses HTTPS. The status (clients, connections, advertisement rate, scanner, last problem) comes
+its access rules do not let it read the key file. Those rules still amount to root: the page sets the bluetoothd
+restart command and extra flags, which btproxy runs with as root, so grant them only to LuCI users who may be root.
+The key travels the way LuCI's own traffic does, so over plain HTTP unless LuCI uses HTTPS. The status (clients, connections, advertisement rate, scanner, last problem) comes
 from the [status file](#status-file) the service writes to `/var/run/btproxy-status.json`, in RAM.
 
 To install by hand, copy the binary to `/usr/bin/btproxy`,
@@ -539,7 +540,7 @@ Start-ScheduledTask btproxy
 - Settings go in `%ProgramData%\btproxy\config.json`, written by hand (or copied from
   `%LOCALAPPDATA%\btproxy\config.json`); the `icacls` line keeps it, with any key in it, to SYSTEM and
   administrators. There is no tray to open the settings page, so `-ui=` turns it off; for a page, give `-ui` a fixed
-  address and set `-ui-password`.
+  address and `-ui-password-file` a file in `%ProgramData%\btproxy`.
 - Turn off Start with Windows in the tray first: a second btproxy on the same listen address cannot take the port.
 - `Stop-ScheduledTask btproxy` stops it; `Unregister-ScheduledTask btproxy` and
   `Remove-NetFirewallRule -DisplayName btproxy` remove it.

@@ -24,5 +24,9 @@ CI also runs the Windows tests and [test/e2e.py](test/e2e.py) against `aioesphom
 - Add a test with a bug fix or feature where it can be tested without hardware; the `fake` backend helps.
 - Update the README when behaviour or flags change.
 - Do not edit `internal/ble/winrt/gen/windows`: it is generated, see `internal/ble/winrt/gen/generate.go`.
+- The images that build or sign a release are pinned by digest: the golang image in `Dockerfile`, Alpine in
+  `contrib/openwrt/alpine.sh`, and the OpenWrt and Debian images in `.github/workflows/release.yml`. When changing
+  one's tag, such as the Go version along with `go.mod`, update its digest too. Actions are pinned by commit, and
+  Dependabot proposes their updates.
 
 By contributing you agree that your work is licensed under the project's [MIT license](LICENSE).
