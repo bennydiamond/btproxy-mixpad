@@ -2,11 +2,14 @@ package api
 
 import (
 	"bufio"
+	"bytes"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -141,6 +144,14 @@ func (o *outbox) queue(m outMsg, droppable bool) bool {
 
 // setCipher turns encryption on for everything queued from now on. The handshake queues its last raw
 // message before calling it, so nothing encrypted can go ahead of that message.
+// requireCipher holds framed messages back until the handshake sets the cipher, for a session that turns out to
+// be encrypted although no key is configured.
+func (o *outbox) requireCipher() {
+	o.mu.Lock()
+	o.encrypted = true
+	o.mu.Unlock()
+}
+
 func (o *outbox) setCipher(cipher *noiseCipher) {
 	o.mu.Lock()
 	o.cipher = cipher
@@ -226,13 +237,23 @@ func (c *client) run() {
 	read := ReadFrame
 	c.c.SetReadDeadline(time.Now().Add(c.s.helloTimeout)) // HelloRequest clears it
 	if c.s.cfg.EncryptionKey != nil {
-		if err := c.noiseHandshake(r); err != nil {
+		if err := c.noiseHandshake(r, c.s.cfg.EncryptionKey); err != nil {
 			c.log.Warn("handshake failed", "err", err)
 			return
 		}
 		c.log.Debug("encrypted session established")
 		c.prove()
 		c.c.SetReadDeadline(time.Now().Add(c.s.setupTimeout)) // the key is proved: the usual time for Hello
+		read = c.readNoise
+	} else if b, err := r.Peek(1); err == nil && b[0] == 0x01 && c.s.provisionable() {
+		// A client that brings the all-zeros key, to send the first key. The key is public, so this proves
+		// nothing: the client is treated as a plaintext one, set up at Hello.
+		c.out.requireCipher()
+		if err := c.noiseHandshake(r, zeroKey[:]); err != nil {
+			c.log.Warn("provisioning handshake failed", "err", err)
+			return
+		}
+		c.log.Debug("session with the all-zeros key established, for setting a key")
 		read = c.readNoise
 	}
 	for {
@@ -350,7 +371,8 @@ func (c *client) deviceInfoRequest(Frame) bool {
 		BTMAC: ble.FormatMAC(s.adapter.MAC()), Version: s.cfg.Version, Model: osModel(),
 		Manufacturer: "btproxy", ProjectName: "yuzi.btproxy", ProjectVersion: s.cfg.ProjectVersion,
 		SuggestedArea: s.cfg.SuggestedArea, FeatureFlags: s.featureFlags(),
-		EncryptionSupported: s.cfg.EncryptionKey != nil,
+		EncryptionSupported: s.cfg.EncryptionKey != nil || s.provisionable(),
+		Provisionable:       s.provisionable(),
 	}))
 	return true
 }
@@ -385,8 +407,71 @@ func (c *client) subscribeLogsRequest(f Frame) bool {
 	return true
 }
 
-func (c *client) setKeyRequest(Frame) bool {
-	c.send(msgNoiseEncryptionSetKeyResponse, nil) // success = false
+// zeroKey is the well-known key of a device that has none yet, with which Home Assistant sends the first one.
+var zeroKey [32]byte
+
+// setKeyRequest takes an encryption key from Home Assistant, as ESPHome does without a key in its YAML: base64 of
+// 32 bytes, or empty to clear the key. It is refused in plaintext, unlike ESPHome, which still takes it there
+// until 2027.2: a key sent in plaintext is not worth having. Home Assistant sends it over the all-zeros key
+// instead (see provisionable).
+func (c *client) setKeyRequest(f Frame) bool {
+	ok := c.setKey(f)
+	var e enc
+	e.bool(1, ok)
+	c.send(msgNoiseEncryptionSetKeyResponse, e.b)
+	return true
+}
+
+func (c *client) setKey(f Frame) bool {
+	s := c.s
+	if s.cfg.SetKey == nil {
+		c.log.Warn("encryption key from the client refused: -encryption-provision is off, or the key is fixed")
+		return false
+	}
+	if c.recv == nil {
+		c.log.Warn("encryption key from the client refused: sent without encryption")
+		return false
+	}
+	fs, err := fields(f.Payload)
+	if err != nil {
+		c.log.Warn("bad encryption key request", "err", err)
+		return false
+	}
+	var text []byte
+	for _, fl := range fs {
+		if fl.num == 1 {
+			text = fl.data
+		}
+	}
+	var key []byte // nil clears it
+	if len(text) > 0 {
+		key, err = base64.StdEncoding.DecodeString(strings.TrimSpace(string(text)))
+		switch {
+		case err != nil || len(key) != len(zeroKey):
+			c.log.Warn("encryption key from the client refused: not base64 of 32 bytes")
+			return false
+		case bytes.Equal(key, zeroKey[:]):
+			c.log.Warn("encryption key from the client refused: all zeros")
+			return false
+		}
+	}
+	switch {
+	case bytes.Equal(key, s.cfg.EncryptionKey):
+		return true // already in use, or clearing none: nothing to change
+	case !s.keyChanged.CompareAndSwap(false, true):
+		c.log.Warn("encryption key from the client refused: another change is taking effect")
+		return false
+	}
+	if err := s.cfg.SetKey(key); err != nil {
+		s.keyChanged.Store(false)
+		c.log.Error("encryption key not saved", "err", err)
+		return false
+	}
+	if key == nil {
+		c.log.Warn("encryption key cleared by the client; restarting without encryption")
+	} else {
+		c.log.Info("encryption key set by the client; restarting with encryption")
+	}
 	return true
 }
 

@@ -222,9 +222,9 @@ func noiseRespond(psk, prologue, msg, e []byte) (reply []byte, recv, send *noise
 	return reply, recv, send, nil
 }
 
-// noiseHandshake runs the server side of ESPHome's encrypted handshake on a new connection. Refusals are sent
+// noiseHandshake runs the server side of ESPHome's encrypted handshake with psk on a new connection. Refusals are sent
 // as ESPHome words them, so clients report a wrong key or a missing encryption setting as such.
-func (c *client) noiseHandshake(r *bufio.Reader) error {
+func (c *client) noiseHandshake(r *bufio.Reader, psk []byte) error {
 	s := c.s
 	reject := func(reason string, err error) error {
 		c.writeRaw(noiseReject(reason))
@@ -262,7 +262,7 @@ func (c *client) noiseHandshake(r *bufio.Reader) error {
 	case msg[0] != 0x00:
 		return reject("Bad handshake error byte", fmt.Errorf("handshake error byte 0x%02x", msg[0]))
 	}
-	reply, recv, send, err := noiseRespond(s.cfg.EncryptionKey, prologue, msg[1:], nil)
+	reply, recv, send, err := noiseRespond(psk, prologue, msg[1:], nil)
 	if errors.Is(err, errNoiseMAC) {
 		return reject("Handshake MAC failure", errors.New("handshake MAC failure (wrong encryption key)"))
 	} else if err != nil {

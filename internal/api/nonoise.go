@@ -19,7 +19,7 @@ var errNoEncryption = errors.New("encryption is not built in (nonoise build tag)
 
 type noiseCipher struct{}
 
-func (c *client) noiseHandshake(*bufio.Reader) error { return errNoEncryption }
+func (c *client) noiseHandshake(*bufio.Reader, []byte) error { return errNoEncryption }
 
 func (c *client) readNoise(*bufio.Reader) (Frame, error) { return Frame{}, errNoEncryption }
 

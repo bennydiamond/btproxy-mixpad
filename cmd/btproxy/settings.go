@@ -82,6 +82,11 @@ func settingsTable() []setting {
 			help: "Base64 of 32 bytes, as in ESPHome's api: encryption: key:. Empty: no encryption.", check: checkKey,
 			doc: "see [Encryption](#encryption); also `$BTPROXY_ENCRYPTION_KEY`"},
 		{name: "encryption-key-file", def: "", usage: "file holding the API encryption key", docWith: "encryption-key"},
+		{name: "encryption-provision", def: false,
+			usage:   "let Home Assistant set the API encryption key, and change or clear it; it goes to -encryption-key-file, else the settings file",
+			section: "Network", label: "Let Home Assistant set the encryption key",
+			help: "Home Assistant then sets a key when it connects, and the proxy restarts with encryption.",
+			doc:  "let Home Assistant set the key; see [Encryption](#encryption)"},
 		{name: "backend", def: defaultBackend,
 			usage: "Bluetooth backend: auto (kernel, or bluez while bluetoothd runs), kernel or bluez on Linux, winrt on Windows, or fake",
 			doc:   "`auto`, `kernel`, `bluez`, `winrt` or `fake`; see [Backends](#backends)", docDefault: "`auto`, `winrt` on Windows"},
@@ -285,7 +290,7 @@ func checkKey(v string) error {
 	if v == "" {
 		return nil
 	}
-	_, err := encryptionKey(v, "", "")
+	_, err := encryptionKey(v, "", "", false)
 	return err
 }
 

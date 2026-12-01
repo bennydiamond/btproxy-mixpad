@@ -261,6 +261,10 @@ return view.extend({
 		o.value('auto', _('Automatic'));
 		o.rmempty = true;
 
+		o = s.option(form.Flag, 'encryption_provision', _('Let Home Assistant set the key'),
+			_('Home Assistant then sets a key in /etc/btproxy.key when it connects, and the proxy restarts with encryption. Until then anyone on the network could set one first.'));
+		o.rmempty = true;
+
 		o = s.option(form.Value, 'bluetoothd_restart', _('Bluetooth restart command'),
 			_('BlueZ backend only. Runs when bluetoothd hangs, and for the restart button in Home Assistant. Empty turns both off.'));
 		o.rmempty = true;
