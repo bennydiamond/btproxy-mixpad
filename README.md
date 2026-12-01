@@ -9,9 +9,9 @@ instead; see [Backends](#backends).
 
 Not related to [conorpp/btproxy](https://github.com/conorpp/btproxy), a Bluetooth man-in-the-middle tool.
 
-Status: new. In use on an OpenWrt 23.05 router (MT7620A, mipsle, 128 MB RAM, RTL8761B USB stick), a Raspberry Pi 3
-(built-in adapter, arm64) and Windows 11 (Intel adapter), with Home Assistant 2026.11. The fake backend passes an end-to-end test with
-`aioesphomeapi`.
+In use on an OpenWrt 25.12 router (MT7620A, mipsle, 128 MB RAM, RTL8761B USB stick), a Raspberry Pi 3 (built-in
+adapter, arm64) and Windows 11 (Intel adapter, as a service), with Home Assistant 2026.11. The fake backend passes
+an end-to-end test with `aioesphomeapi`.
 
 ## Features
 
@@ -28,6 +28,8 @@ Status: new. In use on an OpenWrt 23.05 router (MT7620A, mipsle, 128 MB RAM, RTL
 - Linux: raw advertisements from the HCI monitor, [several adapters](#several-adapters), recovery from hangs and
   adapter loss.
 - Windows: tray icon, Start with Windows, log file, [service](#windows-service) ([Windows](#windows)).
+- Packages: a signed OpenWrt feed with a LuCI page ([OpenWrt](#openwrt)), deb and rpm packages with signed apt and
+  dnf repositories ([Debian, Ubuntu and Fedora](#debian-ubuntu-and-fedora)), and a [container image](#docker).
 
 Not supported: setting the encryption key from Home Assistant, IPv6 mDNS.
 
@@ -51,7 +53,7 @@ GATT connections and discover over mDNS. "?" means not checked.
 | Controls in Home Assistant | scanning switch, restart buttons | if added in YAML | no |
 | Advertisement filter | allow/deny lists | ? | no |
 | Several adapters | Linux: one device each | n/a | one per process |
-| Settings | flags, file, web page; Windows tray | YAML, compiled in | flags |
+| Settings | flags, file, web page; LuCI page on OpenWrt; Windows tray | YAML, compiled in | flags |
 | Recovers from hangs | adapter hangs and loss; on BlueZ also `bluetoothd` restarts | n/a | restarts ?; on a hang it backs off and logs a hint |
 
 Shelly Gen2+, the Ruuvi Gateway and Theengs / OpenMQTTGateway relay advertisements but cannot connect.
