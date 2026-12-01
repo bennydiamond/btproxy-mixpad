@@ -63,6 +63,9 @@ type Options struct {
 	BondDir string
 	// BlueZDir is where BlueZ keeps its bonds, to copy from the first time this controller is used. Empty for none.
 	BlueZDir string
+	// AvoidChannels marks BLE data channels as bad on the controller, such as those a Wi-Fi channel next to it
+	// overlaps. Nil marks every channel usable, the controller's default, in case an earlier run left a map.
+	AvoidChannels *ble.ChannelMap
 	ble.WatchdogOptions
 	ble.ConnectOptions // PauseOnConnect stops the monitor too (see applyScan)
 	// Log receives the adapter's log lines; nil discards them.
@@ -100,6 +103,8 @@ type system interface {
 	dialATT(local, addr uint64, addrType uint32, secure bool, withdrawn func() bool) (socket, error)
 	// stackRunning tells whether bluetoothd is running.
 	stackRunning() bool
+	// setChannels sends LE Set Host Channel Classification.
+	setChannels(index uint16, m ble.ChannelMap) error
 }
 
 // Adapter implements ble.Adapter on the kernel's Bluetooth stack.
@@ -133,6 +138,8 @@ type Adapter struct {
 	stallNext   time.Time
 	stallWait   time.Duration
 	stackSeen   bool // bluetoothd was running at the last check
+
+	channels ble.ChannelClassifier
 
 	lastAdvert atomic.Int64 // UnixNano
 	activeScan atomic.Bool
@@ -185,6 +192,8 @@ func open(name string, opt Options, sys system) (*Adapter, error) {
 	a.scan.Log = a.log
 	a.pause = ble.ScanPause{Pause: opt.PauseOnConnect, Wait: opt.pauseWait, Limit: opt.pauseLimit,
 		Kick: a.kickSupervisor, Log: a.log}
+	a.channels = ble.ChannelClassifier{Avoid: opt.AvoidChannels, Log: a.log,
+		Send: func(m ble.ChannelMap) error { return sys.setChannels(a.index, m) }}
 	a.lastAdvert.Store(time.Now().UnixNano())
 	a.mgmt, err = sys.openMgmt(a.index, a.event)
 	if err != nil {
@@ -246,6 +255,7 @@ func (a *Adapter) setup() error {
 		}
 	}
 	a.monitor = 0
+	a.channels.Apply()
 	return nil
 }
 

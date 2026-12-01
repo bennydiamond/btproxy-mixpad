@@ -5,8 +5,50 @@
 START=99
 USE_PROCD=1
 
+# wifi_channel_iw prints the 2.4 GHz channel in use as centre/width in MHz, from a line of `iw dev` such as
+#   channel 6 (2437 MHz), width: 20 MHz (no HT), center1: 2437 MHz
+wifi_channel_iw() {
+	command -v iw >/dev/null 2>&1 || return 0
+	iw dev 2>/dev/null | awk '$1 == "channel" {
+		f = $3; sub(/^\(/, "", f)
+		w = ""; c = ""
+		for (i = 4; i < NF; i++) {
+			if ($i == "width:") w = $(i + 1)
+			if ($i == "center1:") c = $(i + 1)
+		}
+		if (f + 0 >= 2400 && f + 0 < 2500 && (w == "20" || w == "40") && c != "") { print c "/" w; exit }
+	}'
+}
+
+# wifi_channel_uci prints the channel set for an enabled 2.4 GHz radio. It comes first: it is there before the radio
+# is up, and is already the new one when a change of channel reloads the service, while iw may still show the old.
+# With 40 MHz the secondary channel is taken as mac80211.sh picks it: above for channels 1 to 7, else below. Where
+# hostapd falls back to 20 MHz, that takes out more channels than needed, not fewer.
+wifi_channel_uci() {
+	wifi_radio() {
+		local band hwmode channel htmode disabled f
+		config_get band "$1" band
+		config_get hwmode "$1" hwmode
+		config_get channel "$1" channel
+		config_get htmode "$1" htmode
+		config_get_bool disabled "$1" disabled 0
+		[ "$disabled" = 0 ] || return 0
+		[ "$band" = 2g ] || [ "$hwmode" = 11g ] || [ "$hwmode" = 11b ] || return 0
+		case "$channel" in '' | *[!0-9]*) return 0 ;; esac # auto: only iw knows
+		f=$((2407 + 5 * channel))
+		[ "$channel" = 14 ] && f=2484
+		case "$htmode" in
+		*40*) if [ "$channel" -le 7 ]; then echo "$((f + 10))/40"; else echo "$((f - 10))/40"; fi ;;
+		*) echo "$f/20" ;;
+		esac
+	}
+	config_load wireless
+	config_foreach wifi_radio wifi-device | head -n 1
+}
+
 start_service() {
 	local backend name friendly_name area ui ui_password_file encryption_key_file config bluetoothd_restart extra_args
+	local avoid_wifi
 	config_load btproxy
 	config_get backend main backend ''
 	config_get name main name ''
@@ -18,6 +60,12 @@ start_service() {
 	config_get config main config /etc/btproxy.json
 	config_get bluetoothd_restart main bluetoothd_restart # no default: empty turns it off
 	config_get extra_args main extra_args ''
+	config_get avoid_wifi main avoid_wifi ''
+	if [ "$avoid_wifi" = auto ]; then
+		avoid_wifi=$(wifi_channel_uci)
+		[ -n "$avoid_wifi" ] || avoid_wifi=$(wifi_channel_iw) # the radio's channel is auto
+		[ -n "$avoid_wifi" ] || logger -t btproxy "avoid_wifi auto: no 2.4 GHz Wi-Fi channel found"
+	fi
 
 	procd_open_instance
 	# The LuCI page shows the status from this file, in RAM.
@@ -30,6 +78,7 @@ start_service() {
 	[ -n "$ui" ] && procd_append_param command -ui "$ui"
 	[ -n "$ui" ] && [ -f "$ui_password_file" ] && procd_append_param command -ui-password-file "$ui_password_file"
 	[ -f "$encryption_key_file" ] && procd_append_param command -encryption-key-file "$encryption_key_file"
+	[ -n "$avoid_wifi" ] && procd_append_param command -avoid-wifi "$avoid_wifi"
 	# shellcheck disable=SC2086 # one option holds several flags
 	[ -n "$extra_args" ] && procd_append_param command $extra_args
 	procd_set_param respawn 3600 10 0
@@ -38,5 +87,7 @@ start_service() {
 }
 
 service_triggers() {
-	procd_add_reload_trigger btproxy
+	# wireless: a new channel for avoid_wifi auto, when the settings are applied (LuCI, reload_config). procd
+	# restarts the service only if its command line changed.
+	procd_add_reload_trigger btproxy wireless
 }

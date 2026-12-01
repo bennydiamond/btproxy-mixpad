@@ -46,6 +46,10 @@ type linuxSystem struct{}
 
 func (linuxSystem) openMonitor(index uint16) (advSource, error) { return hci.Open(index) }
 
+func (linuxSystem) setChannels(index uint16, m ble.ChannelMap) error {
+	return hci.SetChannelClassification(index, m)
+}
+
 func (linuxSystem) stackRunning() bool {
 	running, _ := StackRunning()
 	return running
