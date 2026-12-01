@@ -1,6 +1,8 @@
 # The binary is static, so the image holds nothing else. Building on the build platform makes the arm images a
 # cross-compile rather than an emulated build.
-FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine AS build
+# Pinned by digest: the release publishes what this image builds, and a tag can be moved to another image. Update
+# the digest along with the tag.
+FROM --platform=$BUILDPLATFORM golang:1.27.4-alpine@sha256:70bd7ddea8b6cbe5d6943cde279d6b67feb10cc924fb9100d1d8757c1575b280 AS build
 ARG TARGETARCH
 ARG TARGETVARIANT
 ARG VERSION
