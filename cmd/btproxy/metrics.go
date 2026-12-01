@@ -90,16 +90,15 @@ func labelValue(s string) string {
 	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, "\n", `\n`).Replace(s) + `"`
 }
 
-// startMetrics serves the metrics of every node on addr. A listen failure stops the proxy, as for -ui.
+// startMetrics serves the metrics of every node on addr.
 func (a *app) startMetrics(addr, backend string) error {
 	l, err := net.Listen("tcp", addr)
 	if err != nil {
 		return err
 	}
-	start := time.Now()
 	a.log.Info("metrics", "listen", l.Addr().String())
 	go ui.ServeMetrics(l, func() []byte {
-		info := metricsInfo{version: version, backend: backend, uptime: time.Since(start)}
+		info := metricsInfo{version: version, backend: backend, uptime: time.Since(a.started)}
 		info.mem, info.hasMem = api.MemoryBytes()
 		a.mu.Lock()
 		served := append([]appNode(nil), a.nodes...)

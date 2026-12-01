@@ -104,3 +104,19 @@ func TestCheckMetrics(t *testing.T) {
 		}
 	}
 }
+
+// A metrics address that cannot be bound is logged, and the proxy serves on: metrics are optional.
+func TestMetricsListenFailureNotFatal(t *testing.T) {
+	busy, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer busy.Close()
+	listen := "127.0.0.1:" + freePort(t)
+	p := startProxy(t, nil, "-backend", "fake", "-mdns=false", "-name", "proxy", "-mac", "02:00:00:00:00:01",
+		"-listen", listen, "-metrics", busy.Addr().String())
+	p.waitLog(t, "metrics")
+	if _, err := queryDeviceInfo(listen); err != nil {
+		t.Errorf("API not served: %v", err)
+	}
+}

@@ -457,7 +457,8 @@ without `-ui`): one request per connection, 16 KB body, 10 s per exchange, 8 con
 
 `-metrics ADDRESS` (such as `:9101`) serves the numbers behind the diagnostic sensors at `/metrics`, in
 Prometheus' text format, for Prometheus, Grafana Agent or VictoriaMetrics. It is off by default, and it runs
-with or without the settings page, on the same minimal server.
+with or without the settings page: a server of its own, of the same minimal kind, with its own limit of 8
+connections. An address that cannot be bound is logged and the proxy serves on without metrics.
 
 | Metric | Type | |
 |---|---|---|
@@ -471,9 +472,9 @@ with or without the settings page, on the same minimal server.
 
 `node` is the device name, one per adapter or pool (see [Several adapters](#several-adapters)).
 
-There is no password, as scrapers expect, and nothing in it identifies a device nearby: counts only, no
-addresses or names. It still tells anyone who can reach it how busy the proxy is, so keep it on a trusted
-network or on 127.0.0.1 with a local agent.
+There is no password, as scrapers expect. Nothing in it is about devices nearby: counts only, no addresses
+or names. It does show the proxy's own name and version, as mDNS already does, and how busy it is, so keep it
+on a trusted network or on 127.0.0.1 with a local agent.
 
 ```yaml
 scrape_configs:

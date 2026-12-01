@@ -223,7 +223,7 @@ func (a *app) run() {
 	}
 	if addr := a.str("metrics"); addr != "" {
 		if err := a.startMetrics(addr, backend); err != nil {
-			fatal(log, "metrics", "err", err)
+			log.Error("metrics not served", "listen", addr, "err", err) // optional: the proxy serves on
 		}
 	}
 	if path := a.str("status-file"); path != "" {
