@@ -47,7 +47,7 @@ wifi_channel_uci() {
 }
 
 start_service() {
-	local backend name friendly_name area ui ui_password_file encryption_key_file config bluetoothd_restart extra_args
+	local backend name friendly_name area ui ui_password_file metrics encryption_key_file config bluetoothd_restart extra_args
 	local avoid_wifi encryption_provision
 	config_load btproxy
 	config_get backend main backend ''
@@ -56,6 +56,7 @@ start_service() {
 	config_get area main area ''
 	config_get ui main ui ''
 	config_get ui_password_file main ui_password_file /etc/btproxy.uipass
+	config_get metrics main metrics ''
 	config_get encryption_key_file main encryption_key_file /etc/btproxy.key
 	config_get_bool encryption_provision main encryption_provision 0
 	config_get config main config /etc/btproxy.json
@@ -78,6 +79,7 @@ start_service() {
 	[ -n "$bluetoothd_restart" ] && procd_append_param command -bluetoothd-restart "$bluetoothd_restart"
 	[ -n "$ui" ] && procd_append_param command -ui "$ui"
 	[ -n "$ui" ] && [ -f "$ui_password_file" ] && procd_append_param command -ui-password-file "$ui_password_file"
+	[ -n "$metrics" ] && procd_append_param command -metrics "$metrics"
 	[ -n "$avoid_wifi" ] && procd_append_param command -avoid-wifi "$avoid_wifi"
 	if [ "$encryption_provision" = 1 ]; then
 		# Home Assistant may set the key, which goes to the key file, so it is passed before it exists.

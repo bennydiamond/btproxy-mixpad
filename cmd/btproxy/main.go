@@ -221,6 +221,11 @@ func (a *app) run() {
 	if err := a.startUI(a.str("ui"), uiPassword, tokenLogin); err != nil {
 		fatal(log, "settings page", "err", err)
 	}
+	if addr := a.str("metrics"); addr != "" {
+		if err := a.startMetrics(addr, backend); err != nil {
+			fatal(log, "metrics", "err", err)
+		}
+	}
 	if path := a.str("status-file"); path != "" {
 		a.startStatusFile(path)
 	}
