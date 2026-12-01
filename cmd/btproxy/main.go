@@ -7,6 +7,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"os/signal"
@@ -102,9 +103,16 @@ func (a *app) run() {
 	if !ok {
 		fatal(log, "unknown scan mode", "scan-mode", a.str("scan-mode"))
 	}
-	key, err := encryptionKey(a.str("encryption-key"), a.str("encryption-key-file"), os.Getenv("BTPROXY_ENCRYPTION_KEY"))
+	key, keys, fixed, err := a.keySetup()
 	if err != nil {
 		fatal(log, "encryption key", "err", err)
+	}
+	var setKey func([]byte) error
+	switch {
+	case keys != nil:
+		setKey = a.setKey(keys)
+	case fixed != "":
+		log.Warn("-encryption-provision is set, but Home Assistant cannot change the key: " + fixed)
 	}
 	if key != nil && !api.Encryption {
 		fatal(log, "encryption key set, but this build has no encryption (built with -tags nonoise)")
@@ -177,7 +185,7 @@ func (a *app) run() {
 			Name: n.name, FriendlyName: n.friendly, MAC: m, SuggestedArea: a.str("area"),
 			Version: esphomeVersion, ProjectVersion: version, MaxConnections: a.integer("connections"), ScanMode: mode,
 			Logs: a.logs, Backend: backend, Adapter: n.adapter,
-			EncryptionKey: key, AdvFilter: advFilter,
+			EncryptionKey: key, SetKey: setKey, AdvFilter: advFilter,
 			Restart: func() { a.stop("restart requested through the API", true) },
 			LastProblem: func() string {
 				line, _ := a.problems.lastProblem()
@@ -241,18 +249,21 @@ func (a *app) stopOnSignal() {
 }
 
 // encryptionKey decodes the API key from the flag, the key file or the environment, in that order of
-// preference. No key means a plaintext API.
-func encryptionKey(flagValue, file, env string) ([]byte, error) {
+// preference. No key means a plaintext API. With missingOK, a key file that is missing or empty holds no key
+// yet, rather than being an error.
+func encryptionKey(flagValue, file, env string, missingOK bool) ([]byte, error) {
 	if flagValue != "" && file != "" {
 		return nil, errors.New("-encryption-key and -encryption-key-file are both set")
 	}
 	s := flagValue
 	if file != "" {
 		b, err := os.ReadFile(file)
-		if err != nil {
+		switch {
+		case missingOK && errors.Is(err, fs.ErrNotExist):
+		case err != nil:
 			return nil, err
 		}
-		if s = strings.TrimSpace(string(b)); s == "" {
+		if s = strings.TrimSpace(string(b)); s == "" && !missingOK {
 			return nil, fmt.Errorf("%s is empty", file)
 		}
 	}

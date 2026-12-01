@@ -31,7 +31,7 @@ backend passes an end-to-end test with `aioesphomeapi`.
 - Packages: a signed OpenWrt feed with a LuCI page ([OpenWrt](#openwrt)), deb and rpm packages with signed apt and
   dnf repositories ([Debian, Ubuntu and Fedora](#debian-ubuntu-and-fedora)), and a [container image](#docker).
 
-Not supported: setting the encryption key from Home Assistant, IPv6 mDNS.
+Not supported: IPv6 mDNS.
 
 ## Compared with other proxies
 
@@ -48,7 +48,7 @@ GATT connections and discover over mDNS. "?" means not checked.
 | Pairing, unpairing | yes (Just Works) | yes | no |
 | Cache clearing | yes, bonds kept | yes | reported, nothing cleared |
 | Connection parameters | Linux: exact; Windows 11: nearest preset | yes | no |
-| API encryption | yes, off by default | yes | no |
+| API encryption | yes, off by default; Home Assistant can set the key if allowed | yes | no |
 | Diagnostic sensors | proxy statistics and health | general ones if added in YAML | no |
 | Controls in Home Assistant | scanning switch, restart buttons | if added in YAML | no |
 | Advertisement filter | allow/deny lists | ? | no |
@@ -322,6 +322,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-mdns` | `true` | advertise over mDNS |
 | `-mdns-iface` | all up IPv4 interfaces except container, VM, VPN | comma-separated, see [mDNS](#mdns) |
 | `-encryption-key`, `-encryption-key-file` | | see [Encryption](#encryption); also `$BTPROXY_ENCRYPTION_KEY` |
+| `-encryption-provision` | `false` | let Home Assistant set the key; see [Encryption](#encryption) |
 | `-backend` | `auto`, `winrt` on Windows | `auto`, `kernel`, `bluez`, `winrt` or `fake`; see [Backends](#backends) |
 | `-connections` | `3` | connection slots per adapter |
 | `-scan-mode` | `active` | `active` or `passive` |
@@ -616,8 +617,31 @@ accepted. The key is 32 random bytes in base64 (`head -c 32 /dev/urandom | base6
 
 Both flags, or an invalid key, stop the proxy at start. See [contrib](contrib) for the init script and unit.
 Home Assistant asks for the key during setup, or on reauthentication for a proxy added without one. A wrong key
-shows as "Handshake MAC failure". The proxy refuses Home Assistant's offer to set a key, as it does not store
-one.
+shows as "Handshake MAC failure".
+
+### Key set by Home Assistant
+
+With `-encryption-provision`, Home Assistant sets the key itself, as it does for an ESPHome device with
+`api: encryption:` but no key in its YAML. While the proxy has no key, it tells Home Assistant it can take one.
+Home Assistant then connects with the well-known all-zeros key, which keeps the new key from anyone listening on
+the network but proves nothing about who sends it, and sends a random key. The proxy saves it to
+`-encryption-key-file`, or to the settings file if no key file is named, and restarts with encryption about a second
+later. Home Assistant reconnects with the key, which it keeps in its ESPHome entry.
+
+- Off by default. Without it the proxy claims no encryption support while it has no key, so Home Assistant does
+  not try.
+- With a key, a client that has it can replace it, or clear it with an empty one, which Home Assistant does when
+  it removes an entry whose key it generated. The proxy then restarts without encryption.
+- A key given by `-encryption-key` on the command line or by `$BTPROXY_ENCRYPTION_KEY` stays fixed, like a key in
+  ESPHome's YAML: the proxy logs a warning at start and refuses changes.
+- It needs somewhere to save the key, `-encryption-key-file` (which need not exist yet) or a settings file, and
+  stops at start without one.
+- Keys sent in plaintext are refused. ESPHome still takes them there until 2027.2.
+- Until Home Assistant connects, the API is as open as without a key, so anyone on the network who gets there
+  first can set a key of their own. Use it on a network you trust, and check that Home Assistant's entry works
+  afterwards.
+- Other clients, such as `aioesphomeapi` scripts, need the key afterwards: read it from the key file or the
+  settings file.
 
 ## Scanning
 

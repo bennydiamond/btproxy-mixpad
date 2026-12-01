@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
@@ -23,10 +24,15 @@ type Config struct {
 	Logs           *Logs        // log stream for clients that subscribe to logs; nil sends none
 	Backend        string       // backend and adapter names, for the configuration dump
 	Adapter        string
-	EncryptionKey  []byte         // 32-byte API encryption key; nil serves plaintext only
-	AdvFilter      *ble.AdvFilter // advertisements to forward; nil forwards all
-	Restart        func()         // restarts the proxy, for the restart button; nil leaves the button out
-	LastProblem    func() string  // the latest warning or error; nil leaves the sensor out
+	EncryptionKey  []byte // 32-byte API encryption key; nil serves plaintext only
+	// SetKey saves an encryption key Home Assistant sends (nil clears the key) and makes it take effect, by
+	// restarting the proxy shortly after it returns. Nil refuses key changes. Without a key, a SetKey makes the
+	// proxy provisionable: it also takes encrypted connections with the all-zeros key, over which Home Assistant
+	// sends the key without exposing it to anyone listening.
+	SetKey      func(key []byte) error
+	AdvFilter   *ble.AdvFilter // advertisements to forward; nil forwards all
+	Restart     func()         // restarts the proxy, for the restart button; nil leaves the button out
+	LastProblem func() string  // the latest warning or error; nil leaves the sensor out
 }
 
 // A client that opens a connection and stalls is dropped, and quickly while it has proved nothing, so that
@@ -66,6 +72,8 @@ type Server struct {
 	cfg     Config
 	adapter ble.Adapter
 	log     *logx.Logger
+
+	keyChanged atomic.Bool // a key from a client was saved, and the restart that applies it is pending
 
 	mu       sync.Mutex
 	clients  map[*client]bool
@@ -244,6 +252,11 @@ func remoteHost(c net.Conn) string {
 		return h
 	}
 	return a
+}
+
+// provisionable tells whether Home Assistant may set the first key, over a session with the all-zeros key.
+func (s *Server) provisionable() bool {
+	return Encryption && s.cfg.EncryptionKey == nil && s.cfg.SetKey != nil
 }
 
 func (s *Server) featureFlags() uint32 {
