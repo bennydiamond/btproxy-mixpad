@@ -477,3 +477,31 @@ func TestDroppedDuringConnect(t *testing.T) {
 		t.Errorf("active %v", p.active)
 	}
 }
+
+// A member whose connect failed goes last for a minute, even when it hears the device best: a connect that
+// timed out there, with the client gone before failover, still reaches another member on the next try.
+func TestFailedMemberGoesLast(t *testing.T) {
+	p, a, b, c := newTest(t, 3)
+	scanning(t, p)
+	b.advert(dev, -40)
+	a.advert(dev, -80)
+	b.connectErr = errors.New("timeout")
+	gone := ble.Events{Withdrawn: func() bool { return true }}
+	if _, err := p.Connect(dev, 0, gone); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.connected()) != 1 || len(b.connected()) != 1 {
+		t.Fatalf("A %v, B %v", a.connected(), b.connected())
+	}
+	b.connectErr = nil
+	c.add(61 * time.Second)
+	b.advert(dev+1, -40)
+	a.advert(dev+1, -80)
+	p.Connect(dev+1, 0, ble.Events{})
+	if len(b.connected()) != 2 {
+		t.Errorf("B not first again after a minute: A %v, B %v", a.connected(), b.connected())
+	}
+}

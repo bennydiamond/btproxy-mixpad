@@ -18,6 +18,9 @@ const (
 	heardWithin = 30 * time.Second
 	// forgetAfter is how long a device stays in the table after the last advertisement any member heard.
 	forgetAfter = 60 * time.Second
+	// failedFor is how long a member whose connect failed goes last for every connect: a hung controller
+	// often still scans, and its connects time out after the client gave up, before any failover.
+	failedFor = time.Minute
 )
 
 // sighting is what the members last heard of one device.
@@ -59,9 +62,10 @@ func (p *Adapter) sweep(now time.Time) {
 }
 
 // candidates are the members to connect to addr through, in the order to try them, and whether the device is
-// bonded, which pins it to the one member holding its keys. Otherwise they are the members with a free slot,
-// those that heard the device within heardWithin first, loudest first, then the rest in member order. bondedTo is
-// the member that holds the bond, or -1. Called with p.mu held.
+// bonded, which pins it to the one member holding its keys. Otherwise they are the members with a free slot:
+// those that heard the device within heardWithin first, loudest first, then the rest in member order, and the
+// members whose connect failed in the last failedFor after all of those. bondedTo is the member that holds the
+// bond, or -1. Called with p.mu held.
 func (p *Adapter) candidates(addr uint64, bondedTo int, now time.Time) (order []int, bonded bool) {
 	if bondedTo >= 0 {
 		if p.active[bondedTo] >= p.slots {
@@ -81,7 +85,14 @@ func (p *Adapter) candidates(addr uint64, bondedTo int, now time.Time) (order []
 			order = append(order, i)
 		}
 	}
+	failed := func(i int) bool { return !p.failed[i].IsZero() && now.Sub(p.failed[i]) < failedFor }
 	slices.SortStableFunc(order, func(x, y int) int {
+		if fx, fy := failed(x), failed(y); fx != fy {
+			if fx {
+				return 1
+			}
+			return -1
+		}
 		rx, hx := heard(x)
 		ry, hy := heard(y)
 		switch {

@@ -31,13 +31,14 @@ type Adapter struct {
 	seen   map[uint64]*sighting
 	swept  time.Time
 	active []int            // connections per member, including those being made
+	failed []time.Time      // per member, when a connect through it last failed
 	conns  map[uint64]*conn // by device address
 }
 
 // New pools members, each taking at most slots connections. The first member's address is the pool's.
 func New(members []Member, slots int, log *logx.Logger) *Adapter {
 	return &Adapter{members: members, slots: slots, log: log, now: time.Now,
-		seen: map[uint64]*sighting{}, active: make([]int, len(members)), conns: map[uint64]*conn{}}
+		seen: map[uint64]*sighting{}, active: make([]int, len(members)), failed: make([]time.Time, len(members)), conns: map[uint64]*conn{}}
 }
 
 func (p *Adapter) MAC() uint64 { return p.members[0].Adapter.MAC() }
@@ -129,6 +130,9 @@ func (p *Adapter) connect(i int, addr uint64, addrType uint32, ev ble.Events) (b
 	mc, err := p.members[i].Adapter.Connect(addr, addrType, inner)
 	if err != nil {
 		c.release()
+		p.mu.Lock()
+		p.failed[i] = p.now()
+		p.mu.Unlock()
 		return nil, err
 	}
 	c.Conn = mc

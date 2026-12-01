@@ -402,8 +402,9 @@ would have alone (an existing Home Assistant entry for `hci0` stays). Lists mix:
 - Each device's advertisements come from the adapter that hears it best, so Home Assistant sees one steady
   RSSI. Another adapter takes over when it hears the device 5 dB louder, or the first has not heard it for 10 s.
 - A connect goes through the adapter that heard the device loudest in the last 30 s and has a free slot. If it
-  fails there, it is tried once on the next adapter, so a hung adapter does not block connects while its
-  watchdog recovers it.
+  fails there, it is tried once on the next adapter, and the adapter that failed goes last for a minute: a hung
+  adapter that still scans, whose connects time out after Home Assistant has given up, gets passed over from the
+  next try on while its watchdog recovers it.
 - A bonded device always connects through the adapter that holds its keys: bonds belong to the adapter's
   address. Pair it again to move it.
 - An adapter that cannot be opened at start is left out of the pool; the proxy stops only when none opens.
