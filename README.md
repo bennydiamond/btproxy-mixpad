@@ -730,11 +730,14 @@ Integrations can request other parameters on a live connection (aioesphomeapi
 - CCCD writes turn notifications on and off through BlueZ or Windows, and the kernel backend writes the CCCD itself;
   cache clearing keeps bonds.
 - Connecting does not depend on the proxy's scan, so it works in passive mode and during the pause.
-- At most 16 API clients, and 4 from one address; further connections are closed. When all 16 slots are taken, a
-  new connection takes the place of the oldest client that has not set up yet (with encryption, finished the
-  handshake; without, sent Hello), so connections that prove nothing cannot keep Home Assistant out. A client has
-  5 s to send Hello or, with encryption, to finish the handshake, and then 30 s for Hello. After that, dead clients are found with TCP keepalive (30 s idle, 3 probes 10 s apart); there is no idle
-  timeout.
+- At most 16 API clients, and 4 from one address: a fifth from the same address takes the place of that
+  address's oldest client, so Home Assistant reconnecting after a network drop is not refused for its own dead
+  connections. When all 16 slots are taken, a new connection takes the place of the oldest client that has not
+  set up yet (with encryption, finished the handshake; without, sent Hello), and is refused if there is none.
+  With encryption this keeps connections without the key from locking Home Assistant out. Without it, any host
+  can still take the slots, as it can use the proxy: an IPv6 host has addresses to spare. A client has 5 s to
+  send Hello or, with encryption, to finish the handshake, and then 30 s for Hello. After that, dead clients are
+  found with TCP keepalive (30 s idle, 3 probes 10 s apart); there is no idle timeout.
 - Each client has a 256-message send queue. Advertisements and log lines are dropped once it is half full;
   anything else finding it full closes the client, as does a write over 10 s.
 - GATT requests wait in a queue per connection, of at most 256 requests and 1 MiB of write data; one over that
