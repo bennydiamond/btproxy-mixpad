@@ -255,6 +255,12 @@ return view.extend({
 		o.value('bluez', _('BlueZ'));
 		o.rmempty = true;
 
+		o = s.option(form.Value, 'avoid_wifi', _('Avoid Wi-Fi channels'),
+			_('Keeps Bluetooth connections off the channels the router\'s 2.4 GHz Wi-Fi uses. Automatic reads the channel when the service starts, and again when the wireless settings are applied. Or a channel such as 6, or centre/width in MHz such as 2447/40.'));
+		o.value('', _('Off'));
+		o.value('auto', _('Automatic'));
+		o.rmempty = true;
+
 		o = s.option(form.Value, 'bluetoothd_restart', _('Bluetooth restart command'),
 			_('BlueZ backend only. Runs when bluetoothd hangs, and for the restart button in Home Assistant. Empty turns both off.'));
 		o.rmempty = true;

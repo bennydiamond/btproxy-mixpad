@@ -44,6 +44,9 @@ type fakeKernel struct {
 
 	emit func(ble.Advert)
 	mon  *fakeMonitor
+
+	chanMaps []ble.ChannelMap // channel classifications sent
+	chanErr  error
 }
 
 func newFakeKernel() *fakeKernel {
@@ -140,6 +143,23 @@ func (k *fakeKernel) dialATT(_, _ uint64, _ uint32, secure bool, _ func() bool) 
 }
 
 func (k *fakeKernel) stackRunning() bool { return k.running.Load() }
+
+func (k *fakeKernel) setChannels(_ uint16, m ble.ChannelMap) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	// Like the controller: powered on, or the command would not reach it.
+	if n := len(k.params[opSetPowered]); n == 0 || !bytes.Equal(k.params[opSetPowered][n-1], []byte{1}) {
+		return errors.New("controller not powered")
+	}
+	k.chanMaps = append(k.chanMaps, m)
+	return k.chanErr
+}
+
+func (k *fakeKernel) channelMaps() []ble.ChannelMap {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return slices.Clone(k.chanMaps)
+}
 
 type fakeMonitor struct {
 	emit atomic.Pointer[func(ble.Advert)]
@@ -855,6 +875,36 @@ func TestPoweredOffIsSetUpAgain(t *testing.T) {
 	k.event(evNewSettings, []byte{0, 0, 0, 0})
 	bletest.WaitFor(t, "powered on again", func() bool { return k.count(opSetPowered) > before })
 	bletest.WaitFor(t, "monitor again", func() bool { return k.count(opAddAdvMonitor) >= 2 })
+}
+
+// The channel classification goes to the controller once it is powered, and again after each power-on, which
+// resets it.
+func TestChannelClassificationAfterPowerOn(t *testing.T) {
+	k := newFakeKernel()
+	avoid, err := ble.ParseAvoidWiFi("6")
+	if err != nil {
+		t.Fatal(err)
+	}
+	openTest(t, k, func(o *Options) { o.AvoidChannels = avoid })
+	if got := k.channelMaps(); len(got) != 1 || got[0] != *avoid {
+		t.Fatalf("maps sent %x, want [%x]", got, *avoid)
+	}
+	k.event(evNewSettings, []byte{0, 0, 0, 0})
+	bletest.WaitFor(t, "sent again", func() bool { return len(k.channelMaps()) == 2 })
+	if got := k.channelMaps()[1]; got != *avoid {
+		t.Errorf("map %x, want %x", got, *avoid)
+	}
+}
+
+// Without the option every channel is marked usable, undoing an earlier run's map on a controller that stayed
+// powered; a controller without the command changes nothing.
+func TestChannelClassificationOff(t *testing.T) {
+	k := newFakeKernel()
+	k.chanErr = errors.New("unknown command")
+	openTest(t, k, nil)
+	if got := k.channelMaps(); len(got) != 1 || got[0] != ble.AllChannels() {
+		t.Fatalf("maps sent %x, want every channel", got)
+	}
 }
 
 func connLoops() int {

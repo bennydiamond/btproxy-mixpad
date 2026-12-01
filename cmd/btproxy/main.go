@@ -56,6 +56,7 @@ var (
 	scanPause         bool
 	connectRetries    int
 	connectRetryDelay time.Duration
+	avoidChannels     *ble.ChannelMap // from -avoid-wifi, parsed in main
 )
 
 // setBackendOptions copies the flags the backends read into the variables above, once the settings file is
@@ -111,6 +112,9 @@ func (a *app) run() {
 	advFilter, err := ble.ParseAdvFilter(a.str("adv-allow"), a.str("adv-deny"), a.boolean("adv-deny-random"))
 	if err != nil {
 		fatal(log, "advertisement filter", "err", err)
+	}
+	if avoidChannels, err = ble.ParseAvoidWiFi(a.str("avoid-wifi")); err != nil {
+		fatal(log, "avoid-wifi", "err", err)
 	}
 	backend := a.str("backend")
 	if backend == "auto" && autoBackend != nil {

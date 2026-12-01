@@ -135,6 +135,11 @@ func settingsTable() []setting {
 		{name: "usb-reset", def: false, usage: "reset the adapter's USB device when nothing else brings scanning back",
 			section: "Linux", label: "Reset the USB device when nothing else brings scanning back", backend: "bluez,kernel",
 			doc: "reset the adapter's USB device when nothing else brings scanning back; see [Hangs and recovery](#hangs-and-recovery)"},
+		{name: "avoid-wifi", def: "",
+			usage:   "keep connections off the BLE data channels these comma-separated 2.4 GHz Wi-Fi channels overlap: a channel number, or centre/width in MHz such as 2447/40",
+			section: "Linux", label: "Avoid Wi-Fi channels", backend: "bluez,kernel", check: checkAvoidWiFi,
+			help: "Wi-Fi next to the adapter: a channel such as 6, or centre/width in MHz such as 2447/40. Empty: none.",
+			doc:  "keep connections off the BLE channels these Wi-Fi channels overlap; see [Wi-Fi next to the adapter](#wi-fi-next-to-the-adapter)"},
 		{name: "bond-dir", def: "/etc/btproxy", usage: "directory for the keys of bonded devices",
 			section: "Linux", label: "Directory for bonded devices' keys", backend: "kernel",
 			help: "Bonds already in the old directory stay there, so devices may need pairing again.",
@@ -291,6 +296,11 @@ func checkAdvAllow(v string) error {
 
 func checkAdvDeny(v string) error {
 	_, err := ble.ParseAdvFilter("", v, false)
+	return err
+}
+
+func checkAvoidWiFi(v string) error {
+	_, err := ble.ParseAvoidWiFi(v)
 	return err
 }
 

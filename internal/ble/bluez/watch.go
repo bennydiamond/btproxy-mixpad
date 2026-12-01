@@ -724,6 +724,8 @@ func (a *Adapter) watch(s *dbus.Signal) {
 			a.mu.Unlock()
 			if !on {
 				a.log.Warn("adapter powered off")
+			} else {
+				go a.channels.Apply() // powering on reset the controller
 			}
 			a.kickScan()
 		}

@@ -94,6 +94,8 @@ type Adapter struct {
 	mac  uint64
 	tm   timings
 
+	channels ble.ChannelClassifier // sent each time the controller powers on
+
 	mu      sync.Mutex
 	devices map[dbus.ObjectPath]*device // advertisement state of the devices BlueZ reports, see maxDevices
 	scanFn  func(ble.Advert)            // nil while not scanning
@@ -119,6 +121,9 @@ type Options struct {
 	RestartCmd string
 	// RawAdverts selects where advertisements come from (see raw.go).
 	RawAdverts RawMode
+	// AvoidChannels marks BLE data channels as bad on the controller, each time it powers on (see
+	// ble.ChannelClassifier).
+	AvoidChannels *ble.ChannelMap
 	// Log receives the adapter's log lines; nil discards them.
 	Log *logx.Logger
 
@@ -176,6 +181,8 @@ func Open(name string, opt Options) (*Adapter, error) {
 	if err := a.setProperty(a.path, ifAdapter+".Powered", true); err != nil {
 		return nil, fmt.Errorf("power on %s: %w", name, err)
 	}
+	a.channels = ble.ChannelClassifier{Avoid: opt.AvoidChannels, Send: a.setChannels, Log: a.log}
+	a.channels.Apply()
 
 	if err := a.addMatches(); err != nil {
 		return nil, err

@@ -146,6 +146,8 @@ opkg install /tmp/btproxy.ipk
 A router that installed from a package file moves onto the feed with `apk add btproxy && apk upgrade btproxy`, as apk
 pins a file install to that file, or with `opkg upgrade btproxy`.
 
+- Wi-Fi: set `avoid_wifi` to `auto` to keep Bluetooth connections off the channels the router's 2.4 GHz Wi-Fi
+  uses, see [Wi-Fi next to the adapter](#wi-fi-next-to-the-adapter).
 - Flash: the package takes about 1.9 MB, on top of the stick's firmware. Removing BlueZ with its dependencies frees
   roughly 3 MB (3.3 MB on the test router), unless something else needs them: `opkg remove bluez-daemon` and so on,
   or `apk del bluez-daemon`. The package manager refuses when that does not fit. opkg asks for the whole package to
@@ -333,6 +335,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-stall-timeout` | `3m` | restart scanning after this long without advertisements; `0` disables; on bluez in active mode only (bluez and kernel backends) |
 | `-bluetoothd-restart` | | command run when `bluetoothd` hangs, such as `"/etc/init.d/bluetoothd restart"` or `"systemctl restart bluetooth"` (bluez backend) |
 | `-usb-reset` | `false` | reset the adapter's USB device when nothing else brings scanning back; see [Hangs and recovery](#hangs-and-recovery) (bluez and kernel backends) |
+| `-avoid-wifi` | | keep connections off the BLE channels these Wi-Fi channels overlap; see [Wi-Fi next to the adapter](#wi-fi-next-to-the-adapter) (bluez and kernel backends) |
 | `-bond-dir` | `/etc/btproxy` | keys of bonded devices (kernel backend) |
 | `-config` | Windows: `%LOCALAPPDATA%\btproxy\config.json` | settings file |
 | `-ui` | Windows: 127.0.0.1, free port | settings page address; needs a password, see [Settings page](#settings-page) |
@@ -688,7 +691,7 @@ scanning once the link is up; with an RTL8761B about half the connects then fail
 
 On a router the stick also shares the air with the router's own 2.4 GHz Wi-Fi. On a test router with an RTL8761B a
 single attempt succeeded about 30% of the time, 45% with the Bluetooth channels under the router's Wi-Fi left out
-by hand. With retries a connect succeeded 45% of the time at two retries and 56% at four. Retrying a link that
+by hand, which [`-avoid-wifi`](#wi-fi-next-to-the-adapter) now does. With retries a connect succeeded 45% of the time at two retries and 56% at four. Retrying a link that
 dropped before its services resolved as well took it from 39 of 60 connects to 51 of 60, in alternating runs on
 the same evening. Moving the stick away from the antennas with a USB extension cable is worth trying, though that
 has not been measured.
@@ -707,6 +710,29 @@ more than 10 s after the first attempt.
 
 A bonded device can also cause 0x3e on every attempt by ignoring other adapters: see
 [Bonded devices](#bonded-devices).
+
+### Wi-Fi next to the adapter
+
+With `-avoid-wifi`, the proxy sends the HCI command LE Set Host Channel Classification on a raw socket, so the
+controller leaves the BLE data channels that overlap the given Wi-Fi channels out of the connections it makes. Give
+the Wi-Fi channel, such as `6`, taken as 20 MHz wide, or its centre frequency and width in MHz as `iw dev` prints
+them (`center1`, `width`), such as `2447/40` for channel 6 with the secondary channel above. Several are
+comma-separated. Channel 6 at 20 MHz takes out data channels 11 to 20 of the 37.
+
+- The controller forgets the setting whenever it resets, which it does each time it powers on, so the proxy sends
+  it again after each power-on. It logs `avoiding BLE data channels` with the channels.
+- Advertising channels 37 to 39 are not affected, so neither is scanning nor the connect request itself: only the
+  channels a connection hops over once it is made.
+- Not every controller has the command. The log then says `BLE data channels not avoided`.
+- Without the flag, the proxy marks every channel usable, in case an earlier run left its setting on a controller
+  that stayed powered.
+- Linux only, and it needs `CAP_NET_RAW`. Windows gives no access to raw HCI commands.
+
+On OpenWrt, `option avoid_wifi 'auto'` reads the 2.4 GHz channel when the service starts: from the wireless
+settings, or from `iw dev` where the radio's channel is `auto`. A 40 MHz channel's secondary is taken to be where
+OpenWrt puts it, above for channels 1 to 7 and below for the rest. Applying the wireless settings (LuCI, or
+`reload_config`) reloads the service, which restarts it if the channel changed. A radio on `auto` can still move
+later without that, until the next restart.
 
 ## Connection parameters
 

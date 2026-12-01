@@ -21,7 +21,7 @@ func init() {
 			WatchdogOptions: ble.WatchdogOptions{StallTimeout: stallTimeout, USBReset: usbReset},
 			ConnectOptions: ble.ConnectOptions{PauseOnConnect: scanPause, ConnectRetries: connectRetries,
 				ConnectRetryDelay: connectRetryDelay},
-			RestartCmd: bluetoothdRestart, RawAdverts: raw, Log: log})
+			RestartCmd: bluetoothdRestart, RawAdverts: raw, AvoidChannels: avoidChannels, Log: log})
 		if err != nil {
 			return nil, err
 		}
