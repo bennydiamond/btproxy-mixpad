@@ -176,7 +176,7 @@ func (s *Server) Serve(l net.Listener) error {
 		}
 		s.mu.Unlock()
 		if evict != nil {
-			evict.log.Debug("client dropped for a new one: the slots are full and it has not set up")
+			evict.log.Debug("client dropped for a new one", "from", c.RemoteAddr().String())
 			evict.c.Close()
 		}
 		if refused != "" {
@@ -193,31 +193,48 @@ func (s *Server) Serve(l net.Listener) error {
 }
 
 // admit decides on a new client from host, under s.mu: refused says why it is not taken, and evict is a client
-// to drop for it. A host holds at most perHostMax slots. When all slots are taken, the oldest client that has
-// not set up (see client.proved) makes room, so connections that prove nothing cannot keep a client out that
-// can.
+// to drop for it.
+//
+// A host holds at most perHostMax slots. A new client from a host that holds them all takes the place of that
+// host's oldest client, one that has not set up (see client.proved) first: a client whose peer went away keeps
+// its slot until TCP keepalive finds it, about a minute, and Home Assistant reconnecting after a network drop
+// must not be refused for its own dead connections. Only that host loses a client.
+//
+// When all slots are taken, the oldest client that has not set up makes room, so connections that prove nothing
+// cannot keep a client out that can. With encryption only the key proves anything; without it any Hello does,
+// and hosts that send one can still take every slot.
 func (s *Server) admit(host string) (refused string, evict *client) {
+	older := func(a, b *client) bool { return b == nil || a.seq < b.seq }
 	n := 0
+	var ownOldest, ownUnproved, unproved *client
 	for c := range s.clients {
-		if c.host == host {
-			n++
+		if !c.proved && older(c, unproved) {
+			unproved = c
+		}
+		if c.host != host {
+			continue
+		}
+		n++
+		if older(c, ownOldest) {
+			ownOldest = c
+		}
+		if !c.proved && older(c, ownUnproved) {
+			ownUnproved = c
 		}
 	}
 	if n >= s.perHostMax {
-		return "too many clients from one host", nil
+		if ownUnproved != nil {
+			return "", ownUnproved
+		}
+		return "", ownOldest
 	}
 	if len(s.clients) < maxClients {
 		return "", nil
 	}
-	for c := range s.clients {
-		if !c.proved && (evict == nil || c.seq < evict.seq) {
-			evict = c
-		}
-	}
-	if evict == nil {
+	if unproved == nil {
 		return "too many clients", nil
 	}
-	return "", evict
+	return "", unproved
 }
 
 // remoteHost is the address a client connects from, without the port.

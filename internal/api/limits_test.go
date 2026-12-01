@@ -17,7 +17,7 @@ import (
 func TestClientLimit(t *testing.T) {
 	l := newPipeListener()
 	s := NewServer(Config{Name: "test"}, testAdapter{}, logx.Discard())
-	s.perHostMax = maxClients // the pipe clients all come from one host
+	s.perHostMax = maxClients + 1 // the pipe clients all come from one host
 	go s.Serve(l)
 	t.Cleanup(func() { l.Close() })
 	first := hello(t, l.dial(t))
@@ -58,21 +58,30 @@ func closed(c net.Conn) bool {
 	return errors.Is(err, io.EOF)
 }
 
-// One host cannot take more than its share of the slots.
+// One host cannot take more than its share of the slots: a new client from a host that holds them all takes
+// the place of its oldest one that has not set up, or else its oldest, as Home Assistant's reconnects must not
+// be refused for its own dead connections.
 func TestClientLimitPerHost(t *testing.T) {
 	l := newPipeListener()
 	s := NewServer(Config{Name: "test"}, testAdapter{}, logx.Discard())
 	go s.Serve(l)
 	t.Cleanup(func() { l.Close() })
-	for range maxClientsPerHost {
-		hello(t, l.dial(t))
+	var set []net.Conn
+	for range maxClientsPerHost - 1 {
+		set = append(set, hello(t, l.dial(t)))
 	}
-	if !closed(l.dial(t)) {
-		t.Fatal("over the per-host limit: want the connection closed")
+	silent := l.dial(t)
+	waitFor(t, "the host's slots", func() bool { return clientCount(s) == maxClientsPerHost })
+
+	hello(t, l.dial(t))
+	if !closed(silent) {
+		t.Fatal("over the per-host limit: want the client that has not set up dropped")
 	}
-	if n := clientCount(s); n != maxClientsPerHost {
-		t.Fatalf("%d clients, want %d", n, maxClientsPerHost)
+	hello(t, l.dial(t))
+	if !closed(set[0]) {
+		t.Fatal("over the per-host limit with all set up: want the oldest client dropped")
 	}
+	waitFor(t, "the host's slots", func() bool { return clientCount(s) == maxClientsPerHost })
 }
 
 // With every slot taken, a new client takes the place of the oldest one that has not set up, and is refused
