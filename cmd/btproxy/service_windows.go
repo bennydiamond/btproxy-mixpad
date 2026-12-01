@@ -124,11 +124,12 @@ func serviceExit(restart bool) {
 // serviceConfig is the service's settings file, unless -config is given at install.
 func serviceConfig() string { return filepath.Join(serviceDataDir(), "config.json") }
 
-// serviceCommand installs or uninstalls the service. install passes the other command-line flags on to the
-// service and copies the settings file (-config, or the user's) to %ProgramData%\btproxy, where only
+// serviceCommand installs, updates or uninstalls the service. install passes the other command-line flags on
+// to the service and copies the settings file (-config, or the user's) to %ProgramData%\btproxy, where only
 // administrators may change it: the service runs as SYSTEM. The user (-service-user, or whoever runs install)
-// may start and stop the service and read its settings and log, which is what the tray needs. uninstall copies
-// the service's settings back.
+// may start and stop the service and read its settings and log, which is what the tray needs. update replaces
+// the service's copy of btproxy with this executable and keeps everything else. uninstall copies the service's
+// settings back.
 func serviceCommand(cmd string, a *app) (string, error) {
 	switch cmd {
 	case "install":
@@ -141,10 +142,12 @@ func serviceCommand(cmd string, a *app) (string, error) {
 			return "", err
 		}
 		return installService(args, user, a.configPath)
+	case "update":
+		return updateService()
 	case "uninstall":
 		return uninstallService(a.configPath)
 	}
-	return "", fmt.Errorf("unknown command %q: install or uninstall", cmd)
+	return "", fmt.Errorf("unknown command %q: install, update or uninstall", cmd)
 }
 
 // serviceUser is the SID the service grants control to: the one given, or this process's user.
@@ -297,14 +300,7 @@ func uninstallService(back string) (string, error) {
 		return "", elevated(err)
 	}
 	defer s.Close()
-	if st, err := s.Control(svc.Stop); err == nil {
-		for deadline := time.Now().Add(20 * time.Second); st.State != svc.Stopped && time.Now().Before(deadline); {
-			time.Sleep(300 * time.Millisecond)
-			if st, err = s.Query(); err != nil {
-				break
-			}
-		}
-	}
+	stopAndWait(s)
 	cfg, cfgErr := s.Config()
 	if err := s.Delete(); err != nil {
 		return "", err
@@ -324,6 +320,69 @@ func uninstallService(back string) (string, error) {
 		}
 	}
 	return msg, nil
+}
+
+// updateService replaces the service's copy of btproxy with this executable: it stops the service, copies,
+// and starts it again if it was running. The command line, settings and rights stay as install set them.
+func updateService() (string, error) {
+	m, err := mgr.Connect()
+	if err != nil {
+		return "", elevated(err)
+	}
+	defer m.Disconnect()
+	s, err := m.OpenService(serviceName)
+	if err != nil {
+		return "", fmt.Errorf("the service is not installed: %w", elevated(err))
+	}
+	defer s.Close()
+	cfg, err := s.Config()
+	if err != nil {
+		return "", err
+	}
+	if exe := servicePath(cfg.BinaryPathName); !strings.EqualFold(filepath.Clean(exe), serviceExe()) {
+		return "", fmt.Errorf("the service runs %s, not the copy install makes: uninstall and install it instead", exe)
+	}
+	st, err := s.Query()
+	if err != nil {
+		return "", err
+	}
+	running := st.State != svc.Stopped
+	stopAndWait(s)
+	// The stopped service's process may still be exiting and holding its executable.
+	var copyErr error
+	for deadline := time.Now().Add(15 * time.Second); ; time.Sleep(500 * time.Millisecond) {
+		if _, copyErr = installExe(); copyErr == nil || time.Now().After(deadline) {
+			break
+		}
+	}
+	if copyErr != nil {
+		if running {
+			s.Start() // the old copy, if it is still whole
+		}
+		return "", fmt.Errorf("copy btproxy.exe to %s: %w", programDir(), copyErr)
+	}
+	msg := "Updated the btproxy service to " + version + "."
+	if running {
+		if err := s.Start(); err != nil {
+			return "", fmt.Errorf("updated to %s, but starting the service: %w", version, err)
+		}
+		msg = "Updated the btproxy service to " + version + " and started it."
+	}
+	return msg, nil
+}
+
+// stopAndWait stops s and waits up to 20 s for it to stop.
+func stopAndWait(s *mgr.Service) {
+	st, err := s.Control(svc.Stop)
+	if err != nil {
+		return
+	}
+	for deadline := time.Now().Add(20 * time.Second); st.State != svc.Stopped && time.Now().Before(deadline); {
+		time.Sleep(300 * time.Millisecond)
+		if st, err = s.Query(); err != nil {
+			return
+		}
+	}
 }
 
 // servicePath is the executable in a service's command line: quoted, as CreateService writes it, or up to the
@@ -392,7 +451,7 @@ func serviceExe() string { return filepath.Join(programDir(), "btproxy-service.e
 
 // installExe copies this executable to programDir, which only administrators may change, and returns the copy:
 // the service runs as SYSTEM, and the downloaded one is usually where the user, and whatever runs as the user,
-// may replace it. It replaces an earlier copy, so installing again updates the service.
+// may replace it. It replaces an earlier copy, which is how -service update works.
 func installExe() (string, error) {
 	exe, err := os.Executable()
 	if err != nil {

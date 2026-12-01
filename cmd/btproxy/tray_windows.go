@@ -82,6 +82,7 @@ const (
 	idQuit
 	idService    // Run as a service: install or uninstall
 	idServiceRun // Start or Stop service
+	idServiceUpdate
 )
 
 const (
@@ -317,6 +318,9 @@ func showMenu(wnd uintptr) {
 		case windows.SERVICE_RUNNING:
 			appendMenu(menu, mfString, idServiceRun, "Stop service")
 		}
+		if serviceOutdated() {
+			appendMenu(menu, mfString, idServiceUpdate, "Update service to "+version)
+		}
 	}
 	if settings != "" {
 		appendMenu(menu, mfString, idSettings, "Settings...")
@@ -346,6 +350,11 @@ func showMenu(wnd uintptr) {
 		shellOpen(logPath)
 	case idService:
 		switchService()
+	case idServiceUpdate:
+		// Windows asks for administrator rights, and the elevated btproxy reports the outcome itself.
+		if err := runElevated([]string{"-service", "update"}); err != nil && !errors.Is(err, errCancelled) {
+			tray.log.Error("btproxy -service update", "err", err)
+		}
 	case idServiceRun:
 		var err error
 		if svcState == windows.SERVICE_RUNNING {

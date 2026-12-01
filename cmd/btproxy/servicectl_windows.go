@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -59,6 +60,61 @@ func restoreUIState(a *app) {
 	}
 	l.Close()
 	os.Setenv(envUI, strings.TrimSpace(string(b)))
+}
+
+// serviceOutdated tells whether the service runs another build than this executable, so the tray can offer to
+// update it. The service's copy is readable by users. The answer is kept until the copy changes, as the tray asks
+// each time its menu opens.
+func serviceOutdated() bool {
+	fi, err := os.Stat(serviceExe())
+	if err != nil {
+		return false
+	}
+	c := &outdatedCache
+	if c.size == fi.Size() && c.mod.Equal(fi.ModTime()) {
+		return c.differ
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	same, err := sameContent(exe, serviceExe())
+	if err != nil {
+		return false
+	}
+	c.size, c.mod, c.differ = fi.Size(), fi.ModTime(), !same
+	return c.differ
+}
+
+// outdatedCache is serviceOutdated's answer for the service's copy as it was then; only the tray's menu uses it.
+var outdatedCache struct {
+	size   int64
+	mod    time.Time
+	differ bool
+}
+
+// sameContent tells whether two files hold the same bytes.
+func sameContent(a, b string) (bool, error) {
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false, err
+	}
+	fb, err := os.Stat(b)
+	if err != nil {
+		return false, err
+	}
+	if fa.Size() != fb.Size() {
+		return false, nil
+	}
+	ba, err := os.ReadFile(a)
+	if err != nil {
+		return false, err
+	}
+	bb, err := os.ReadFile(b)
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(ba, bb), nil
 }
 
 // serviceState is the service's state, and false if it is not installed or cannot be queried.
