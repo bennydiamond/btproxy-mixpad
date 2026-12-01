@@ -5,6 +5,8 @@ package main
 import (
 	"strings"
 	"testing"
+
+	"github.com/yuzi-co/btproxy/internal/api"
 )
 
 func autostartFormValue() string { return "" }
@@ -25,6 +27,9 @@ func TestPlaintextWarning(t *testing.T) {
 		{"all interfaces, key", "", key, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			if c.key != "" && !api.Encryption {
+				t.Skip("a build without encryption refuses a key")
+			}
 			p := startProxy(t, []string{"BTPROXY_ENCRYPTION_KEY=" + c.key}, "-backend", "fake", "-mdns=false",
 				"-name", "proxy", "-mac", "02:00:00:00:00:01", "-listen", c.host+":"+freePort(t))
 			got := false

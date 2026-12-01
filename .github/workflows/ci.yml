@@ -26,6 +26,7 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: go test -tags nobluez ./cmd/btproxy ./internal/ble/kernel
+      - run: go test -tags nonoise ./cmd/btproxy ./internal/api
       - name: Cross-builds
         env:
           CGO_ENABLED: "0"

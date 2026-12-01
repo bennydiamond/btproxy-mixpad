@@ -189,6 +189,12 @@ func (s setting) here() bool { return s.goos == "" || s.goos == runtime.GOOS }
 // onPage tells whether the setting is in the settings file and on the settings page.
 func (s setting) onPage() bool { return s.section != "" && s.here() }
 
+// onPageFor tells whether the settings page shows the setting with backend: the encryption settings only in a
+// build with encryption.
+func (s setting) onPageFor(backend string) bool {
+	return s.onPage() && s.forBackend(backend) && !(strings.HasPrefix(s.name, "encryption-") && !api.Encryption)
+}
+
 // forBackend tells whether the setting applies to backend.
 func (s setting) forBackend(backend string) bool {
 	return s.backend == "" || slices.Contains(strings.Split(s.backend, ","), backend)
@@ -743,7 +749,7 @@ func (p settingsPage) Page() ui.Page {
 		page.ReadOnly = "Read only: start btproxy with -config FILE to save settings from this page."
 	}
 	for _, s := range a.table {
-		if !s.onPage() || !s.forBackend(backend) || strings.HasPrefix(s.name, "encryption-") && !api.Encryption {
+		if !s.onPageFor(backend) {
 			continue
 		}
 		page.Sections = addField(page.Sections, s.section, a.field(s))
