@@ -64,7 +64,7 @@ func TestSettingsPageSections(t *testing.T) {
 	}
 	var want []string
 	for _, s := range a.table {
-		if s.onPage() && s.forBackend("bluez") {
+		if s.onPageFor("bluez") {
 			want = append(want, s.name)
 		}
 	}
