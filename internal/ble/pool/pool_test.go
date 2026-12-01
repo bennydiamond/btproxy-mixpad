@@ -1,0 +1,507 @@
+package pool
+
+import (
+	"errors"
+	"slices"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/yuzi-co/btproxy/internal/ble"
+	"github.com/yuzi-co/btproxy/internal/logx"
+)
+
+const dev = uint64(0xAA_BB_CC_DD_EE_01)
+
+// stub is a member adapter whose every answer the test sets.
+type stub struct {
+	mac uint64
+
+	mu          sync.Mutex
+	fn          func(ble.Advert)
+	scanErr     error
+	stops       int
+	connectErr  error
+	dropEarly   bool // Connect reports Disconnected before it returns
+	connects    []uint64
+	ev          map[uint64]ble.Events
+	bonded      map[uint64]bool
+	unpairs     []uint64
+	clears      []uint64
+	params      []uint64
+	status      ble.ScanStatus
+	onStatus    func(ble.ScanStatus)
+	mode        ble.ScanMode
+	restarts    uint64
+	recoveries  uint64
+	restartable bool
+	restartN    int
+	source      string
+}
+
+func newStub(mac uint64) *stub {
+	return &stub{mac: mac, ev: map[uint64]ble.Events{}, bonded: map[uint64]bool{}}
+}
+
+func (s *stub) MAC() uint64 { return s.mac }
+
+func (s *stub) Scan(fn func(ble.Advert)) (func(), error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.scanErr != nil {
+		return nil, s.scanErr
+	}
+	s.fn = fn
+	return func() { s.mu.Lock(); s.stops++; s.fn = nil; s.mu.Unlock() }, nil
+}
+
+func (s *stub) advert(addr uint64, rssi int8) {
+	s.mu.Lock()
+	fn := s.fn
+	s.mu.Unlock()
+	fn(ble.Advert{Addr: addr, RSSI: rssi})
+}
+
+func (s *stub) Connect(addr uint64, _ uint32, ev ble.Events) (ble.Conn, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.connects = append(s.connects, addr)
+	if s.connectErr != nil {
+		return nil, s.connectErr
+	}
+	s.ev[addr] = ev
+	if s.dropEarly {
+		ev.Disconnected(ble.ErrLinkLost)
+	}
+	return &stubConn{}, nil
+}
+
+func (s *stub) connected() []uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.connects)
+}
+
+func (s *stub) ClearCache(addr uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.clears = append(s.clears, addr)
+	return nil
+}
+
+func (s *stub) Unpair(addr uint64) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.unpairs = append(s.unpairs, addr)
+	return nil
+}
+
+func (s *stub) Bonded(addr uint64) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.bonded[addr]
+}
+
+func (s *stub) SetConnParams(addr uint64, _ ble.ConnParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.params = append(s.params, addr)
+	return nil
+}
+
+func (s *stub) SetScanMode(m ble.ScanMode) { s.mu.Lock(); s.mode = m; s.mu.Unlock() }
+
+func (s *stub) ScanStatus() ble.ScanStatus { s.mu.Lock(); defer s.mu.Unlock(); return s.status }
+
+func (s *stub) OnScanStatus(fn func(ble.ScanStatus)) { s.mu.Lock(); s.onStatus = fn; s.mu.Unlock() }
+
+func (s *stub) setStatus(st ble.ScanStatus) {
+	s.mu.Lock()
+	s.status = st
+	fn := s.onStatus
+	s.mu.Unlock()
+	if fn != nil {
+		fn(st)
+	}
+}
+
+func (s *stub) Restarts() uint64   { return s.restarts }
+func (s *stub) Recoveries() uint64 { return s.recoveries }
+
+func (s *stub) StackRestartable() bool { return s.restartable }
+
+func (s *stub) RestartStack() error { s.mu.Lock(); s.restartN++; s.mu.Unlock(); return nil }
+
+func (s *stub) AdvertSource() string { return s.source }
+func (s *stub) ScanSetting() string  { return s.source + " scan" }
+
+type stubConn struct {
+	ble.Conn
+	disconnects int
+}
+
+func (c *stubConn) Disconnect() error { c.disconnects++; return nil }
+
+// clock is a time the test moves.
+type clock struct {
+	mu sync.Mutex
+	t  time.Time
+}
+
+func (c *clock) now() time.Time { c.mu.Lock(); defer c.mu.Unlock(); return c.t }
+
+func (c *clock) add(d time.Duration) { c.mu.Lock(); c.t = c.t.Add(d); c.mu.Unlock() }
+
+// newTest pools two stubs, A (hci0) and B (hci1), with slots connections each.
+func newTest(t *testing.T, slots int) (*Adapter, *stub, *stub, *clock) {
+	t.Helper()
+	a, b := newStub(0x1), newStub(0x2)
+	p := New([]Member{{"hci0", a}, {"hci1", b}}, slots, logx.Discard())
+	c := &clock{t: time.Unix(1_000_000, 0)}
+	p.now = c.now
+	return p, a, b, c
+}
+
+// scanning starts the pool's scan and returns the RSSI of every advertisement it forwards.
+func scanning(t *testing.T, p *Adapter) func() []int8 {
+	t.Helper()
+	var mu sync.Mutex
+	var got []int8
+	stop, err := p.Scan(func(a ble.Advert) { mu.Lock(); got = append(got, a.RSSI); mu.Unlock() })
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(stop)
+	return func() []int8 { mu.Lock(); defer mu.Unlock(); return slices.Clone(got) }
+}
+
+var _ interface {
+	ble.Adapter
+	ble.ModeScanner
+	ble.ConnParamsSetter
+	ble.ConnParamsSupport
+	ble.RestartCounter
+	ble.RecoveryCounter
+	ble.StackRestarter
+	ble.AdvertSourcer
+	ble.ScanSettinger
+} = (*Adapter)(nil)
+
+func TestMACIsFirstMember(t *testing.T) {
+	p, _, _, _ := newTest(t, 3)
+	if p.MAC() != 0x1 {
+		t.Errorf("MAC %x", p.MAC())
+	}
+}
+
+// Only the member that hears a device best passes its advertisements on, and another takes over once it is
+// louder by the margin.
+func TestAdvertFromOwnerOnly(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	got := scanning(t, p)
+	a.advert(dev, -70) // first: A owns it
+	b.advert(dev, -68) // not 5 dB louder
+	b.advert(dev, -64) // 6 dB louder: B owns it
+	a.advert(dev, -66) // not louder than B by 5
+	b.advert(dev, -64)
+	if want := []int8{-70, -64, -64}; !slices.Equal(got(), want) {
+		t.Errorf("forwarded %v, want %v", got(), want)
+	}
+}
+
+func TestOwnerSilentHandsOver(t *testing.T) {
+	p, a, b, c := newTest(t, 3)
+	got := scanning(t, p)
+	a.advert(dev, -50)
+	c.add(9 * time.Second)
+	b.advert(dev, -90) // A heard it 9 s ago: still A's
+	c.add(2 * time.Second)
+	b.advert(dev, -90) // 11 s: B's
+	b.advert(dev, -91)
+	if want := []int8{-50, -90, -91}; !slices.Equal(got(), want) {
+		t.Errorf("forwarded %v, want %v", got(), want)
+	}
+}
+
+func TestScanStartsEveryMember(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	stop, err := p.Scan(func(ble.Advert) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a.fn == nil || b.fn == nil {
+		t.Fatal("a member not scanning")
+	}
+	stop()
+	if a.stops != 1 || b.stops != 1 {
+		t.Errorf("stops %d %d", a.stops, b.stops)
+	}
+}
+
+func TestScanSurvivesOneMember(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	a.scanErr = errors.New("down")
+	got := scanning(t, p)
+	b.advert(dev, -60)
+	if len(got()) != 1 {
+		t.Errorf("forwarded %v", got())
+	}
+	b.scanErr = errors.New("down too")
+	if _, err := p.Scan(func(ble.Advert) {}); err == nil {
+		t.Error("no error with every member failing")
+	}
+}
+
+func TestConnectBestRSSI(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	scanning(t, p)
+	a.advert(dev, -80)
+	b.advert(dev, -60)
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.connected()) != 0 || len(b.connected()) != 1 {
+		t.Errorf("A %v, B %v", a.connected(), b.connected())
+	}
+}
+
+// Heard more than 30 s ago counts as not heard: members then go in their order.
+func TestConnectStaleRSSI(t *testing.T) {
+	p, a, b, c := newTest(t, 3)
+	scanning(t, p)
+	b.advert(dev, -40)
+	c.add(31 * time.Second)
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.connected()) != 1 {
+		t.Errorf("A %v, B %v", a.connected(), b.connected())
+	}
+}
+
+func TestConnectBondedStays(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	scanning(t, p)
+	a.bonded[dev] = true
+	b.advert(dev, -40)
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	a.connectErr = errors.New("radio")
+	if _, err := p.Connect(dev, 0, ble.Events{}); err == nil {
+		t.Error("no error")
+	}
+	if len(a.connected()) != 2 || len(b.connected()) != 0 {
+		t.Errorf("A %v, B %v", a.connected(), b.connected())
+	}
+}
+
+func TestConnectFailover(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	scanning(t, p)
+	b.advert(dev, -40)
+	b.connectErr = errors.New("radio")
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.connected()) != 1 || len(b.connected()) != 1 {
+		t.Errorf("A %v, B %v", a.connected(), b.connected())
+	}
+}
+
+func TestConnectNoFailoverOnceWithdrawn(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	b.connectErr = errors.New("radio")
+	a.connectErr = errors.New("radio")
+	if _, err := p.Connect(dev, 0, ble.Events{Withdrawn: func() bool { return true }}); err == nil {
+		t.Fatal("no error")
+	}
+	if n := len(a.connected()) + len(b.connected()); n != 1 {
+		t.Errorf("%d connects", n)
+	}
+}
+
+func TestConnectSlotsFull(t *testing.T) {
+	p, a, b, _ := newTest(t, 1)
+	scanning(t, p)
+	b.advert(dev, -40)
+	b.advert(dev+1, -40)
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Connect(dev+1, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.connected()) != 1 || len(b.connected()) != 1 {
+		t.Errorf("A %v, B %v", a.connected(), b.connected())
+	}
+	if _, err := p.Connect(dev+2, 0, ble.Events{}); err == nil {
+		t.Error("connected with every slot taken")
+	}
+}
+
+// A slot freed by Disconnect is not freed again by the Disconnected that may follow, nor by Unpair.
+func TestSlotFreedOnce(t *testing.T) {
+	p, a, _, _ := newTest(t, 3)
+	var got error
+	c, err := p.Connect(dev, 0, ble.Events{Disconnected: func(err error) { got = err }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.Disconnect()
+	a.ev[dev].Disconnected(ble.ErrLinkLost)
+	p.Unpair(dev)
+	if p.active[0] != 0 || p.active[1] != 0 {
+		t.Errorf("active %v", p.active)
+	}
+	if got != ble.ErrLinkLost {
+		t.Errorf("Disconnected got %v", got)
+	}
+	a2, _ := p.Connect(dev, 0, ble.Events{})
+	if a2 == nil {
+		t.Fatal("no connection")
+	}
+	p.Unpair(dev)
+	if p.active[0] != 0 || p.active[1] != 0 {
+		t.Errorf("active after Unpair %v", p.active)
+	}
+}
+
+func TestUnpairAndClearCacheAllMembers(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	p.Unpair(dev)
+	p.ClearCache(dev)
+	for _, s := range []*stub{a, b} {
+		if !slices.Equal(s.unpairs, []uint64{dev}) || !slices.Equal(s.clears, []uint64{dev}) {
+			t.Errorf("unpairs %v, clears %v", s.unpairs, s.clears)
+		}
+	}
+}
+
+func TestSetConnParamsRoutes(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	scanning(t, p)
+	b.advert(dev, -40)
+	p.Connect(dev, 0, ble.Events{})
+	if err := p.SetConnParams(dev, ble.ConnParams{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.params) != 0 || len(b.params) != 1 {
+		t.Errorf("A %v, B %v", a.params, b.params)
+	}
+	if err := p.SetConnParams(dev+1, ble.ConnParams{}); err == nil {
+		t.Error("no error for a device not connected")
+	}
+	if !p.ConnParamsSupported() {
+		t.Error("not supported")
+	}
+}
+
+func TestScanStatusAny(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	var reported []ble.ScanStatus
+	p.OnScanStatus(func(s ble.ScanStatus) { reported = append(reported, s) })
+	p.SetScanMode(ble.ScanPassive)
+	if a.mode != ble.ScanPassive || b.mode != ble.ScanPassive {
+		t.Error("mode not passed on")
+	}
+	a.setStatus(ble.ScanStatus{State: ble.ScanFailed})
+	b.setStatus(ble.ScanStatus{State: ble.ScanRunning, Mode: ble.ScanPassive})
+	want := ble.ScanStatus{State: ble.ScanRunning, Mode: ble.ScanPassive}
+	if p.ScanStatus() != want {
+		t.Errorf("status %v", p.ScanStatus())
+	}
+	if len(reported) != 2 || reported[1] != want {
+		t.Errorf("reported %v", reported)
+	}
+}
+
+func TestCountersSummed(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	a.restarts, b.restarts, a.recoveries, b.recoveries = 1, 2, 3, 4
+	if p.Restarts() != 3 || p.Recoveries() != 7 {
+		t.Errorf("restarts %d, recoveries %d", p.Restarts(), p.Recoveries())
+	}
+}
+
+func TestRestartFirstOnly(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	if p.StackRestartable() {
+		t.Error("restartable with no member restartable")
+	}
+	a.restartable, b.restartable = true, true
+	if err := p.RestartStack(); err != nil {
+		t.Fatal(err)
+	}
+	if a.restartN != 1 || b.restartN != 0 {
+		t.Errorf("restarts %d %d", a.restartN, b.restartN)
+	}
+}
+
+func TestSourcesJoined(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	a.source, b.source = "HCI monitor", "Rebuilt from BlueZ"
+	if got := p.AdvertSource(); got != "hci0: HCI monitor, hci1: Rebuilt from BlueZ" {
+		t.Errorf("source %q", got)
+	}
+	if got := p.ScanSetting(); got != "hci0: HCI monitor scan, hci1: Rebuilt from BlueZ scan" {
+		t.Errorf("setting %q", got)
+	}
+}
+
+func TestSweep(t *testing.T) {
+	p, a, _, c := newTest(t, 3)
+	scanning(t, p)
+	a.advert(dev, -60)
+	c.add(61 * time.Second)
+	a.advert(dev+1, -60) // the sweep runs on an advertisement
+	p.mu.Lock()
+	_, kept := p.seen[dev]
+	p.mu.Unlock()
+	if kept {
+		t.Error("address kept after 61 s")
+	}
+}
+
+// A link lost before Connect returned leaves no connection behind for SetConnParams to find.
+func TestDroppedDuringConnect(t *testing.T) {
+	p, a, _, _ := newTest(t, 3)
+	a.dropEarly = true
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.SetConnParams(dev, ble.ConnParams{}); err == nil {
+		t.Error("connection still known")
+	}
+	if p.active[0] != 0 {
+		t.Errorf("active %v", p.active)
+	}
+}
+
+// A member whose connect failed goes last for a minute, even when it hears the device best: a connect that
+// timed out there, with the client gone before failover, still reaches another member on the next try.
+func TestFailedMemberGoesLast(t *testing.T) {
+	p, a, b, c := newTest(t, 3)
+	scanning(t, p)
+	b.advert(dev, -40)
+	a.advert(dev, -80)
+	b.connectErr = errors.New("timeout")
+	gone := ble.Events{Withdrawn: func() bool { return true }}
+	if _, err := p.Connect(dev, 0, gone); err == nil {
+		t.Fatal("no error")
+	}
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.connected()) != 1 || len(b.connected()) != 1 {
+		t.Fatalf("A %v, B %v", a.connected(), b.connected())
+	}
+	b.connectErr = nil
+	c.add(61 * time.Second)
+	b.advert(dev+1, -40)
+	a.advert(dev+1, -80)
+	p.Connect(dev+1, 0, ble.Events{})
+	if len(b.connected()) != 2 {
+		t.Errorf("B not first again after a minute: A %v, B %v", a.connected(), b.connected())
+	}
+}

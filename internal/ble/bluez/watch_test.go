@@ -203,8 +203,11 @@ type fakeHIDProps struct {
 func (h fakeHIDProps) Get(iface, name string) (dbus.Variant, *dbus.Error) {
 	h.f.mu.Lock()
 	defer h.f.mu.Unlock()
-	if name == "Connected" {
+	switch name {
+	case "Connected":
 		return dbus.MakeVariant(h.f.hid[h.p]), nil
+	case "Bonded":
+		return dbus.MakeVariant(true), nil
 	}
 	return dbus.Variant{}, dbus.NewError("org.freedesktop.DBus.Error.InvalidArgs", nil)
 }

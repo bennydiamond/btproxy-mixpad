@@ -1062,3 +1062,20 @@ func TestBluetoothdStartingLaterIsReported(t *testing.T) {
 	k.running.Store(true)
 	bletest.WaitFor(t, "reported again", func() bool { return strings.Count(logs.String(), "bluetoothd started") == 2 })
 }
+
+// Bonded follows the bond store: no key, a key once the kernel hands one over, none after Unpair.
+func TestBondedReportsLTK(t *testing.T) {
+	k := newFakeKernel()
+	a := openTest(t, k, nil)
+	if a.Bonded(testPeer) {
+		t.Fatal("bonded before any key")
+	}
+	k.event(evNewLTK, ltkEvent(testPeer, 1))
+	bletest.WaitFor(t, "bonded", func() bool { return a.Bonded(testPeer) })
+	if err := a.Unpair(testPeer); err != nil {
+		t.Fatal(err)
+	}
+	if a.Bonded(testPeer) {
+		t.Error("still bonded after Unpair")
+	}
+}

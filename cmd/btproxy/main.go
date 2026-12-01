@@ -137,6 +137,9 @@ func (a *app) run() {
 		log.Info("advertisement filter", "filter", advFilter.String())
 	}
 	nodes, err := planNodes(a.str("adapter"), listen, a.str("name"), a.str("friendly-name"))
+	if err == nil {
+		err = poolAllowed(backend, nodes)
+	}
 	if err != nil {
 		fatal(log, "adapters", "err", err)
 	}
@@ -152,7 +155,7 @@ func (a *app) run() {
 	macs := map[string]string{}
 	served := make(chan error, len(nodes))
 	for i, n := range nodes {
-		adapter, err := newAdapter(n.adapter, log)
+		adapter, slots, err := openNode(n, newAdapter, a.integer("connections"), log)
 		if err != nil && i > 0 {
 			// A missing extra adapter must not take the others down; restart the proxy once it is back.
 			log.Error("open adapter, not serving it", "adapter", n.adapter, "err", err)
@@ -179,7 +182,7 @@ func (a *app) run() {
 			log.Warn(notEncryptedWarning, "listen", l.Addr().String())
 		}
 		log.Info("btproxy started", "version", version, "listen", l.Addr().String(), "name", n.name,
-			"adapter", n.adapter, "bt_mac", ble.FormatMAC(adapter.MAC()), "encryption", key != nil)
+			"adapter", n.adapter, "bt_mac", ble.FormatMAC(adapter.MAC()), "connections", slots, "encryption", key != nil)
 		if a.boolean("mdns") {
 			if r := startMDNS(log, n.name, n.friendly, m, l.Addr().(*net.TCPAddr).Port, a.str("mdns-iface"), key != nil); r != nil {
 				responders = append(responders, r)
@@ -191,7 +194,7 @@ func (a *app) run() {
 		}
 		srv := api.NewServer(api.Config{
 			Name: n.name, FriendlyName: n.friendly, MAC: m, SuggestedArea: a.str("area"),
-			Version: esphomeVersion, ProjectVersion: version, MaxConnections: a.integer("connections"), ScanMode: mode,
+			Version: esphomeVersion, ProjectVersion: version, MaxConnections: slots, ScanMode: mode,
 			Logs: a.logs, Backend: backend, Adapter: n.adapter,
 			EncryptionKey: key, SetKey: setKey, AdvFilter: advFilter, Update: updates,
 			Restart: func() { a.stop("restart requested through the API", true) },

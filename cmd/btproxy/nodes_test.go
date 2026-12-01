@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -10,6 +11,10 @@ import (
 	"strconv"
 	"testing"
 	"time"
+
+	"github.com/yuzi-co/btproxy/internal/ble"
+	"github.com/yuzi-co/btproxy/internal/ble/fake"
+	"github.com/yuzi-co/btproxy/internal/logx"
 )
 
 func TestPlanNodes(t *testing.T) {
@@ -35,6 +40,13 @@ func TestPlanNodes(t *testing.T) {
 		{adapters: "hci0,hci1", listen: ":65535", name: "p", err: true},
 		{adapters: "hci0,hci0", listen: ":6053", name: "p", err: true},
 		{adapters: " , ", listen: ":6053", name: "p", err: true},
+		{adapters: "hci0+hci1,hci2", listen: ":6053", name: "p",
+			want: []node{{"hci0+hci1", "p", "p", ":6053"}, {"hci2", "p-hci2", "p-hci2", ":6054"}}},
+		{adapters: "hci0, hci1 + hci2", listen: ":6053", name: "p", friendly: "Proxy",
+			want: []node{{"hci0", "p", "Proxy", ":6053"}, {"hci1+hci2", "p-hci1-hci2", "Proxy hci1+hci2", ":6054"}}},
+		{adapters: "hci0+hci0", listen: ":6053", name: "p", err: true},
+		{adapters: "hci0+hci1,hci1", listen: ":6053", name: "p", err: true},
+		{adapters: "hci0+", listen: ":6053", name: "p", err: true},
 	} {
 		got, err := planNodes(c.adapters, c.listen, c.name, c.friendly)
 		if (err != nil) != c.err || !c.err && !reflect.DeepEqual(got, c.want) {
@@ -136,5 +148,59 @@ func queryDeviceInfo(addr string) (deviceInfo, error) {
 			}
 		}
 		return d, nil
+	}
+}
+
+func TestPoolAllowed(t *testing.T) {
+	nodes, _ := planNodes("hci0+hci1", ":6053", "p", "")
+	if err := poolAllowed("winrt", nodes); err == nil {
+		t.Error("pool allowed on winrt")
+	}
+	for _, b := range []string{"kernel", "bluez", "fake"} {
+		if err := poolAllowed(b, nodes); err != nil {
+			t.Errorf("%s: %v", b, err)
+		}
+	}
+	single, _ := planNodes("hci0", ":6053", "p", "")
+	if err := poolAllowed("winrt", single); err != nil {
+		t.Error(err)
+	}
+}
+
+// TestPooledAdapters runs the proxy with two fake adapters pooled: one device, with the first adapter's
+// address, offering both adapters' connection slots.
+func TestPooledAdapters(t *testing.T) {
+	port := freePort(t)
+	p := startProxy(t, nil, "-backend", "fake", "-adapter", "hci0+hci1", "-mdns=false", "-connections", "2",
+		"-name", "proxy", "-mac", "02:00:00:00:00:01", "-listen", "127.0.0.1:"+port)
+	got, err := queryDeviceInfo("127.0.0.1:" + port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := (deviceInfo{name: "proxy", mac: "02:00:00:00:00:01", btMAC: "00:11:22:33:44:55"}); got != want {
+		t.Errorf("got %+v, want %+v", got, want)
+	}
+	p.waitLog(t, "connections=4")
+}
+
+// A pool member that does not open is left out; the pool offers the slots of those that did.
+func TestOpenNodeLeavesOutFailedMember(t *testing.T) {
+	open := func(name string, _ *logx.Logger) (ble.Adapter, error) {
+		if name == "hci1" {
+			return nil, errors.New("no such adapter")
+		}
+		return &fake.Adapter{Addr: fakeAddr(name)}, nil
+	}
+	n := node{adapter: "hci0+hci1+hci2"}
+	a, slots, err := openNode(n, open, 3, logx.Discard())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slots != 6 || a.MAC() != fake.AdapterAddr {
+		t.Errorf("slots %d, MAC %x", slots, a.MAC())
+	}
+	fail := func(string, *logx.Logger) (ble.Adapter, error) { return nil, errors.New("none") }
+	if _, _, err := openNode(n, fail, 3, logx.Discard()); err == nil {
+		t.Error("no error with no member open")
 	}
 }

@@ -331,7 +331,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-scan-pause-on-connect` | `true` | stop scanning while connecting; see [Scan pause and connect retries](#scan-pause-and-connect-retries) (bluez, kernel and winrt backends) |
 | `-connect-retries` | `3` | retries of a connect that fails at once on the radio or loses the link right after; `0` disables (bluez, kernel and winrt backends) |
 | `-connect-retry-delay` | `1s` | wait before the first connect retry; doubles before each further one (bluez, kernel and winrt backends) |
-| `-adapter` | `hci0` | adapter, or comma-separated list (bluez and kernel backends) |
+| `-adapter` | `hci0` | adapter, or comma-separated list; join with + to pool, see [several adapters](#several-adapters) (bluez and kernel backends) |
 | `-agent` | `true` | register a BlueZ pairing agent (bluez backend) |
 | `-raw-adverts` | `auto` | `auto`, `on`, `off`: use the HCI monitor, see [Advertisements](#advertisements) (bluez backend) |
 | `-stall-timeout` | `3m` | restart scanning after this long without advertisements; `0` disables; on bluez in active mode only (bluez and kernel backends) |
@@ -394,6 +394,24 @@ the first one's Home Assistant entry is unaffected. `-listen :6053,:7053` sets e
 On BlueZ, one pairing agent serves all adapters and `-bluetoothd-restart` runs at most once per 10 minutes for all. A
 further adapter that cannot be opened at start is logged and skipped (restart the proxy once it is back); the
 first one failing stops the proxy. Log lines are tagged with `node` and `adapter`.
+
+`-adapter hci0+hci1` pools the adapters into one device instead, with the name, port and unique id the first
+would have alone (an existing Home Assistant entry for `hci0` stays). Lists mix: `hci0+hci1,hci2` is two devices.
+
+- Connection slots add up: `-connections` per adapter, so two adapters with the default 3 offer 6.
+- Each device's advertisements come from the adapter that hears it best, so Home Assistant sees one steady
+  RSSI. Another adapter takes over when it hears the device 5 dB louder, or the first has not heard it for 10 s.
+- A connect goes through the adapter that heard the device loudest in the last 30 s and has a free slot. If it
+  fails there, it is tried once on the next adapter, and the adapter that failed goes last for a minute: a hung
+  adapter that still scans, whose connects time out after Home Assistant has given up, gets passed over from the
+  next try on while its watchdog recovers it.
+- A bonded device always connects through the adapter that holds its keys: bonds belong to the adapter's
+  address. Pair it again to move it.
+- An adapter that cannot be opened at start is left out of the pool; the proxy stops only when none opens.
+- Sensors: restarts and recoveries are summed, the advertisement source and scan setting are listed per adapter,
+  and Restart Bluetooth restarts the stack once (bluetoothd is shared).
+
+Linux only: Windows has one Bluetooth adapter.
 
 ## Settings page
 
