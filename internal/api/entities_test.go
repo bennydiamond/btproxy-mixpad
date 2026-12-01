@@ -36,7 +36,7 @@ func (tc *testClient) listAll() map[string]listed {
 		case msgListEntitiesDoneResponse:
 			return out
 		case msgListEntitiesSensorResponse, msgListEntitiesBinarySensorResponse, msgListEntitiesTextSensorResponse,
-			msgListEntitiesSwitchResponse, msgListEntitiesButtonResponse:
+			msgListEntitiesSwitchResponse, msgListEntitiesButtonResponse, msgListEntitiesUpdateResponse:
 			fs, err := fields(f.Payload)
 			if err != nil {
 				tc.t.Fatal(err)

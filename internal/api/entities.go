@@ -123,6 +123,9 @@ func (s *Server) initEntities() {
 				}
 			}})
 	}
+	if s.cfg.Update != nil {
+		s.entities = append(s.entities, &updateEntity{entityHeader{updateID, "Firmware", ""}, s.cfg.Update})
+	}
 }
 
 // stackOK reports whether the Bluetooth stack works: idle counts, as scanning may be paused or switched off.

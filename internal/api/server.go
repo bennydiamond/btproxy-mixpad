@@ -31,6 +31,7 @@ type Config struct {
 	// sends the key without exposing it to anyone listening.
 	SetKey      func(key []byte) error
 	AdvFilter   *ble.AdvFilter // advertisements to forward; nil forwards all
+	Update      UpdateSource   // the latest release, for the update entity; nil leaves the entity out
 	Restart     func()         // restarts the proxy, for the restart button; nil leaves the button out
 	LastProblem func() string  // the latest warning or error; nil leaves the sensor out
 }

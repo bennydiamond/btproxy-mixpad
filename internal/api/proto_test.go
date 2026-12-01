@@ -246,6 +246,9 @@ func TestProtoMessageIDs(t *testing.T) {
 		{"BluetoothSetConnectionParamsResponse", msgBTSetConnParamsResponse},
 		{"DeviceCapabilitiesRequest", msgDeviceCapabilitiesRequest},
 		{"DeviceCapabilitiesResponse", msgDeviceCapabilitiesResponse},
+		{"ListEntitiesUpdateResponse", msgListEntitiesUpdateResponse},
+		{"UpdateStateResponse", msgUpdateStateResponse},
+		{"UpdateCommandRequest", msgUpdateCommandRequest},
 	} {
 		if id, ok := sc.ids[c.name]; !ok {
 			t.Errorf("api.proto has no message %s", c.name)
