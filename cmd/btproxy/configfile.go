@@ -1,9 +1,9 @@
 package main
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
+
+	"github.com/yuzi-co/btproxy/internal/jsonx"
 )
 
 // The settings file is a flat JSON object of flag values. The page saves strings, but a file written by hand
@@ -11,25 +11,19 @@ import (
 
 // parseConfig reads a settings file. Nested objects and arrays are rejected.
 func parseConfig(data []byte) (map[string]string, error) {
-	var raw map[string]json.RawMessage
-	if err := json.Unmarshal(data, &raw); err != nil {
+	raw, err := jsonx.Object(data)
+	if err != nil {
 		return nil, err
 	}
 	m := make(map[string]string, len(raw))
 	for k, v := range raw {
-		switch {
-		case len(v) > 0 && v[0] == '"':
-			var s string
-			if err := json.Unmarshal(v, &s); err != nil {
-				return nil, err
-			}
-			m[k] = s
-		case bytes.Equal(v, []byte("null")):
+		switch v.Kind {
+		case jsonx.Null:
 			m[k] = ""
-		case len(v) > 0 && (v[0] == '{' || v[0] == '['):
+		case jsonx.List:
 			return nil, fmt.Errorf("json: %q: expected a string, number, boolean or null", k)
 		default:
-			m[k] = string(v)
+			m[k] = v.Text
 		}
 	}
 	return m, nil
@@ -37,6 +31,5 @@ func parseConfig(data []byte) (map[string]string, error) {
 
 // formatConfig writes m as parseConfig reads it: sorted keys, one per line.
 func formatConfig(m map[string]string) []byte {
-	b, _ := json.MarshalIndent(m, "", "  ") // cannot fail for a map of strings
-	return append(b, '\n')
+	return append(jsonx.StringMap(m, "  "), '\n')
 }

@@ -3,7 +3,6 @@ package kernel
 import (
 	"encoding/binary"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -13,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
+	"github.com/yuzi-co/btproxy/internal/jsonx"
 )
 
 // bondStore keeps the keys of bonded devices in one JSON file per controller, since /var/lib/bluetooth belongs
@@ -29,6 +29,32 @@ type bondFile struct {
 	IRKs []string `json:"irks"`
 }
 
+func parseBonds(b []byte) (bondFile, error) {
+	m, err := jsonx.Object(b)
+	if err != nil {
+		return bondFile{}, err
+	}
+	var f bondFile
+	for key, dst := range map[string]*[]string{"ltks": &f.LTKs, "irks": &f.IRKs} {
+		switch v := m[key]; v.Kind {
+		case jsonx.List:
+			*dst = v.List
+		case jsonx.Null: // also a missing key
+		default:
+			return bondFile{}, fmt.Errorf("%s: expected a list of strings", key)
+		}
+	}
+	return f, nil
+}
+
+func (f bondFile) json() []byte {
+	b := jsonx.Fields("\t", func(field func(key, raw string)) {
+		field("ltks", jsonx.Strings(f.LTKs))
+		field("irks", jsonx.Strings(f.IRKs))
+	})
+	return append(b, '\n')
+}
+
 func openBonds(dir string, mac uint64) (*bondStore, error) {
 	s := &bondStore{path: filepath.Join(dir, fmt.Sprintf("bonds-%012x.json", mac))}
 	b, err := os.ReadFile(s.path)
@@ -38,17 +64,14 @@ func openBonds(dir string, mac uint64) (*bondStore, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := json.Unmarshal(b, &s.data); err != nil {
+	if s.data, err = parseBonds(b); err != nil {
 		return nil, fmt.Errorf("%s: %w", s.path, err)
 	}
 	return s, nil
 }
 
 func (s *bondStore) save() error {
-	b, err := json.MarshalIndent(s.data, "", "\t")
-	if err != nil {
-		return err
-	}
+	b := s.data.json()
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o700); err != nil {
 		return err
 	}
