@@ -44,6 +44,16 @@ type client struct {
 	// Guarded by Server.mu.
 	advSubscribed    bool
 	statesSubscribed bool
+	host             string // the address it connects from, without the port
+	seq              uint64 // the order it was accepted in
+	proved           bool   // it has set up: with encryption, proved the key; without, sent Hello
+}
+
+// prove records that the client has set up, so that it keeps its slot when the slots are full.
+func (c *client) prove() {
+	c.s.mu.Lock()
+	c.proved = true
+	c.s.mu.Unlock()
 }
 
 // apiMajorMinor returns the client's API version, 0.0 before its Hello. The GATT worker reads it while the
@@ -221,6 +231,7 @@ func (c *client) run() {
 			return
 		}
 		c.log.Debug("encrypted session established")
+		c.prove()
 		c.c.SetReadDeadline(time.Now().Add(c.s.setupTimeout)) // the key is proved: the usual time for Hello
 		read = c.readNoise
 	}
@@ -313,6 +324,9 @@ func (c *client) helloRequest(f Frame) bool {
 	if !c.hello {
 		c.hello = true
 		c.apiVersion.Store(uint64(major)<<32 | uint64(minor))
+		if c.s.cfg.EncryptionKey == nil {
+			c.prove()
+		}
 	}
 	c.log.Debug("hello", "api", fmt.Sprintf("%d.%d", major, minor))
 	c.send(msgHelloResponse, encHelloResponse("btproxy "+c.s.cfg.ProjectVersion, c.s.cfg.Name))

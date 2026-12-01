@@ -42,6 +42,7 @@ const (
 // has a few requests waiting for the radio. A GATT request over the queue limits fails with a GATT error.
 const (
 	maxClients        = 16
+	maxClientsPerHost = 4  // Home Assistant opens one; a host cannot take the slots of others
 	maxClientWorkers  = 32 // device and connection parameter requests running for one client
 	maxGATTQueue      = 256
 	maxGATTQueueBytes = 1 << 20 // of write data, per connection
@@ -82,6 +83,9 @@ type Server struct {
 	statesMu sync.Mutex // orders state snapshots with their sending; taken before mu, never under it
 	entities []entity   // in the order they are listed; fixed by NewServer
 
+	accepted   uint64 // clients ever accepted, to order them; guarded by mu
+	perHostMax int    // maxClientsPerHost; a field so the tests can raise it
+
 	helloTimeout    time.Duration // fields so the tests can shorten them
 	setupTimeout    time.Duration
 	disconnectDrain time.Duration
@@ -121,6 +125,7 @@ func NewServer(cfg Config, adapter ble.Adapter, log *logx.Logger) *Server {
 		cfg: cfg, adapter: adapter, log: log,
 		clients: map[*client]bool{}, conns: map[uint64]*btConn{}, scanKick: make(chan struct{}, 1),
 		helloTimeout: helloTimeout, setupTimeout: setupTimeout, disconnectDrain: disconnectDrain,
+		perHostMax: maxClientsPerHost,
 	}
 	s.initScanner()
 	s.initStats()
@@ -147,17 +152,6 @@ func (s *Server) Serve(l net.Listener) error {
 			continue
 		}
 		delay = 0
-		s.mu.Lock()
-		full := len(s.clients) >= maxClients // only this loop adds clients, so the count cannot grow past the check
-		s.mu.Unlock()
-		if full {
-			if time.Since(lastFull) > time.Minute { // a flood of connections must not flood the log too
-				s.log.Warn("too many clients, refusing connections", "max", maxClients, "from", c.RemoteAddr().String())
-				lastFull = time.Now()
-			}
-			c.Close()
-			continue
-		}
 		if tc, ok := c.(*net.TCPConn); ok {
 			tc.SetNoDelay(true)
 			// Clients only ping while they receive nothing, and a scanning proxy sends all the time, so
@@ -165,12 +159,91 @@ func (s *Server) Serve(l net.Listener) error {
 			tc.SetKeepAliveConfig(net.KeepAliveConfig{Enable: true, Idle: 30 * time.Second,
 				Interval: 10 * time.Second, Count: 3})
 		}
-		cl := newClient(s, c, s.log.With("client", c.RemoteAddr().String()))
+		host := remoteHost(c)
+		// Only this loop adds clients, so the counts cannot grow past the checks.
 		s.mu.Lock()
-		s.clients[cl] = true
+		refused, evict := s.admit(host)
+		var cl *client
+		if refused == "" {
+			if evict != nil {
+				delete(s.clients, evict) // its reader removes it again, which does nothing more
+			}
+			cl = newClient(s, c, s.log.With("client", c.RemoteAddr().String()))
+			cl.host = host
+			s.accepted++
+			cl.seq = s.accepted
+			s.clients[cl] = true
+		}
 		s.mu.Unlock()
+		if evict != nil {
+			evict.log.Debug("client dropped for a new one", "from", c.RemoteAddr().String())
+			evict.c.Close()
+		}
+		if refused != "" {
+			if time.Since(lastFull) > time.Minute { // a flood of connections must not flood the log too
+				s.log.Warn(refused+", refusing connections", "max", maxClients, "per_host", s.perHostMax,
+					"from", c.RemoteAddr().String())
+				lastFull = time.Now()
+			}
+			c.Close()
+			continue
+		}
 		go cl.run()
 	}
+}
+
+// admit decides on a new client from host, under s.mu: refused says why it is not taken, and evict is a client
+// to drop for it.
+//
+// A host holds at most perHostMax slots. A new client from a host that holds them all takes the place of that
+// host's oldest client, one that has not set up (see client.proved) first: a client whose peer went away keeps
+// its slot until TCP keepalive finds it, about a minute, and Home Assistant reconnecting after a network drop
+// must not be refused for its own dead connections. Only that host loses a client.
+//
+// When all slots are taken, the oldest client that has not set up makes room, so connections that prove nothing
+// cannot keep a client out that can. With encryption only the key proves anything; without it any Hello does,
+// and hosts that send one can still take every slot.
+func (s *Server) admit(host string) (refused string, evict *client) {
+	older := func(a, b *client) bool { return b == nil || a.seq < b.seq }
+	n := 0
+	var ownOldest, ownUnproved, unproved *client
+	for c := range s.clients {
+		if !c.proved && older(c, unproved) {
+			unproved = c
+		}
+		if c.host != host {
+			continue
+		}
+		n++
+		if older(c, ownOldest) {
+			ownOldest = c
+		}
+		if !c.proved && older(c, ownUnproved) {
+			ownUnproved = c
+		}
+	}
+	if n >= s.perHostMax {
+		if ownUnproved != nil {
+			return "", ownUnproved
+		}
+		return "", ownOldest
+	}
+	if len(s.clients) < maxClients {
+		return "", nil
+	}
+	if unproved == nil {
+		return "too many clients", nil
+	}
+	return "", unproved
+}
+
+// remoteHost is the address a client connects from, without the port.
+func remoteHost(c net.Conn) string {
+	a := c.RemoteAddr().String()
+	if h, _, err := net.SplitHostPort(a); err == nil {
+		return h
+	}
+	return a
 }
 
 func (s *Server) featureFlags() uint32 {

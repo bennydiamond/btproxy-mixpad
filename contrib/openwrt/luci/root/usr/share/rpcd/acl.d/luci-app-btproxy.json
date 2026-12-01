@@ -1,6 +1,6 @@
 {
 	"luci-app-btproxy": {
-		"description": "Configure and control btproxy, and read its status. Can replace the encryption key, but not read it.",
+		"description": "Configure and control btproxy, and read its status. Equal to root: the settings include a command and flags that btproxy runs with as root. Can replace the encryption key, but not read it.",
 		"read": {
 			"uci": [ "btproxy" ],
 			"ubus": {

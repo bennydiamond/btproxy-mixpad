@@ -16,6 +16,12 @@ var STATUS_FILE = '/var/run/btproxy-status.json';
 // A status older than this, by the page's clock, belongs to a proxy that hung or was killed.
 var STATUS_STALE = 20000;
 
+// text makes a string a text node. E() puts a string child in as HTML, and the status, settings and error messages
+// carry text that others set, such as the proxy's name.
+function text(s) {
+	return document.createTextNode(String(s));
+}
+
 var callServiceList = rpc.declare({
 	object: 'service',
 	method: 'list',
@@ -78,7 +84,7 @@ return view.extend({
 			if (r.code !== 0)
 				throw new Error(r.stderr || _('Exit code %d').format(r.code));
 		}).catch(function(e) {
-			ui.addNotification(null, E('p', _('Could not run %s: %s').format(action, e.message)), 'error');
+			ui.addNotification(null, E('p', text(_('Could not run %s: %s').format(action, e.message))), 'error');
 		}).then(L.bind(this.refresh, this));
 	},
 
@@ -97,13 +103,13 @@ return view.extend({
 			]);
 			return this.afterKeyChange();
 		}, this)).catch(function(e) {
-			ui.addNotification(null, E('p', _('Could not write the key: %s').format(e.message)), 'error');
+			ui.addNotification(null, E('p', text(_('Could not write the key: %s').format(e.message))), 'error');
 		});
 	},
 
 	removeKey: function() {
 		return fs.remove(KEY_FILE).then(L.bind(this.afterKeyChange, this)).catch(function(e) {
-			ui.addNotification(null, E('p', _('Could not remove the key: %s').format(e.message)), 'error');
+			ui.addNotification(null, E('p', text(_('Could not remove the key: %s').format(e.message))), 'error');
 		});
 	},
 
@@ -147,8 +153,8 @@ return view.extend({
 
 		var row = function(label, value) {
 			return E('tr', { 'class': 'tr' }, [
-				E('td', { 'class': 'td left', 'width': '33%' }, label),
-				E('td', { 'class': 'td left' }, value)
+				E('td', { 'class': 'td left', 'width': '33%' }, text(label)),
+				E('td', { 'class': 'td left' }, value instanceof Node ? value : text(value))
 			]);
 		};
 		var proxy = s.running ? _('Running') : _('Stopped');
@@ -171,7 +177,7 @@ return view.extend({
 	renderKey: function(s) {
 		var file = uci.get('btproxy', 'main', 'encryption_key_file');
 		if (file && file !== KEY_FILE)
-			return E('p', _('The key file is set to %s, which this page does not manage.').format(file));
+			return E('p', text(_('The key file is set to %s, which this page does not manage.').format(file)));
 
 		var generate = _('Generate key');
 		var buttons = s.keySet ? [
