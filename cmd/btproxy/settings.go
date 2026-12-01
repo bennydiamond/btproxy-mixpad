@@ -160,8 +160,8 @@ func settingsTable() []setting {
 			usage: `log file (Windows; default: %LOCALAPPDATA%\btproxy\btproxy.log when there is no console to log to)`,
 			goos:  "windows", doc: "also log to this file (Windows)"},
 		{name: "service", def: "",
-			usage: "install or uninstall: register btproxy as a Windows service with the other flags given, or remove it (elevated prompt)",
-			goos:  "windows", doc: "`install` or `uninstall` the Windows service, see [Windows service](#windows-service)"},
+			usage: "install, update or uninstall: register btproxy as a Windows service with the other flags given, replace the service's copy with this executable, or remove it (elevated prompt)",
+			goos:  "windows", doc: "`install`, `update` or `uninstall` the Windows service, see [Windows service](#windows-service)"},
 		{name: "service-user", def: "", usage: "with -service install: the user (SID) who may start and stop the service from the tray; default: who installs it",
 			goos: "windows", docWith: "service"},
 	}

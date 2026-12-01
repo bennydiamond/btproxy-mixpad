@@ -341,7 +341,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-debug` | `false` | debug logging |
 | `-tray` | on when there is no console | Windows tray icon |
 | `-log-file` | | also log to this file (Windows) |
-| `-service`, `-service-user` | | `install` or `uninstall` the Windows service, see [Windows service](#windows-service) |
+| `-service`, `-service-user` | | `install`, `update` or `uninstall` the Windows service, see [Windows service](#windows-service) |
 
 ### Backends
 
@@ -436,6 +436,8 @@ role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`
 
 - Tray menu: status, Start with Windows, Run as a service, Settings..., Open log, Quit. Quit, logoff and shutdown
   withdraw mDNS.
+- To update, quit the tray, replace `btproxy.exe` and start it again. With the service installed, the tray menu then
+  offers **Update service to** the new version.
 - Start with Windows writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\btproxy` without flags, so
   settings go in the settings file.
 - The settings page is on by default (127.0.0.1, free port; `-ui ""` turns it off). The tray opens it with a
@@ -493,8 +495,10 @@ as SYSTEM and a user could turn such a path into a link to any file.
   Support Service. After a failure it is restarted in 2 s, then 5 s, then 10 s for each further one within the
   hour. A restart from the settings page or Home Assistant stops it with an error and counts as one.
 - The service runs a copy, `%ProgramFiles%\btproxy\btproxy-service.exe`, which only administrators may change:
-  it runs as SYSTEM. To update it, untick and tick Run as a service again (or uninstall and install). Install
-  that fails removes the service again.
+  it runs as SYSTEM. When that copy differs from the `btproxy.exe` the tray runs, the tray menu shows **Update
+  service to** the tray's version: Windows asks for administrator rights, the service is stopped, the copy replaced
+  and the service started again, with its settings and flags kept. `btproxy.exe -service update` from an elevated
+  prompt does the same. Install that fails removes the service again.
 - Settings and log are in `%ProgramData%\btproxy` (`config.json`, `btproxy.log`), owned by administrators,
   limited to SYSTEM and administrators, and readable by the user who installed it (`-service-user` names
   another). That user may also start and stop it without administrator rights. Install refuses a

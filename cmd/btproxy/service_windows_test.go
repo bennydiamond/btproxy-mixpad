@@ -2,6 +2,7 @@ package main
 
 import (
 	"flag"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -85,5 +86,39 @@ func TestNotInService(t *testing.T) {
 	}
 	if defaultUI != "127.0.0.1:0" || !tokenLogin {
 		t.Errorf("defaultUI %q, tokenLogin %v outside the service", defaultUI, tokenLogin)
+	}
+}
+
+// The tray offers to update the service when its copy holds other bytes than the tray's executable.
+func TestSameContent(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, s string) string {
+		p := filepath.Join(dir, name)
+		if err := os.WriteFile(p, []byte(s), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	a, same, other, longer := write("a", "btproxy 1"), write("b", "btproxy 1"), write("c", "btproxy 2"), write("d", "btproxy 10")
+	for _, c := range []struct {
+		x, y string
+		want bool
+	}{{a, same, true}, {a, other, false}, {a, longer, false}} {
+		if got, err := sameContent(c.x, c.y); err != nil || got != c.want {
+			t.Errorf("sameContent(%s, %s) = %v, %v, want %v", filepath.Base(c.x), filepath.Base(c.y), got, err, c.want)
+		}
+	}
+	if _, err := sameContent(a, filepath.Join(dir, "missing")); err == nil {
+		t.Error("sameContent with a missing file: want an error")
+	}
+}
+
+func TestServiceCommandUnknown(t *testing.T) {
+	a, err := newApp(flag.NewFlagSet("btproxy", flag.ContinueOnError), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := serviceCommand("upgrade", a); err == nil || !strings.Contains(err.Error(), "install, update or uninstall") {
+		t.Errorf("serviceCommand(upgrade) = %v, want the commands listed", err)
 	}
 }
