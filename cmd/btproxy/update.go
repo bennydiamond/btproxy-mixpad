@@ -33,10 +33,11 @@ type updater struct {
 	now      func() time.Time // for the tests
 	checkNow chan struct{}
 
-	mu        sync.Mutex
-	latest    update.Release
-	ok        bool
-	lastCheck time.Time // of a check Home Assistant asked for
+	mu          sync.Mutex
+	latest      update.Release
+	ok          bool
+	lastCheck   time.Time // of a check Home Assistant asked for
+	lastInstall time.Time // when Install last logged
 }
 
 func newUpdater(current string, src updateSrc, log *logx.Logger) *updater {
@@ -64,7 +65,18 @@ func (u *updater) Check() {
 	}
 }
 
+// Install logs how to upgrade, at most once a minute however often the button is pressed.
 func (u *updater) Install() {
+	u.mu.Lock()
+	now := u.now()
+	recent := !u.lastInstall.IsZero() && now.Sub(u.lastInstall) < checkMinInterval
+	if !recent {
+		u.lastInstall = now
+	}
+	u.mu.Unlock()
+	if recent {
+		return
+	}
 	u.log.Info("installing from Home Assistant is not supported; upgrade with: " + u.src.howto)
 }
 

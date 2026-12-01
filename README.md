@@ -408,8 +408,9 @@ would have alone (an existing Home Assistant entry for `hci0` stays). Lists mix:
 - A bonded device always connects through the adapter that holds its keys: bonds belong to the adapter's
   address. Pair it again to move it.
 - An adapter that cannot be opened at start is left out of the pool; the proxy stops only when none opens.
-- Sensors: restarts and recoveries are summed, the advertisement source and scan setting are listed per adapter,
-  and Restart Bluetooth restarts the stack once (bluetoothd is shared).
+- Sensors: restarts and recoveries are summed, the advertisement source and scan setting are listed per adapter
+  (an adapter whose scan failed is marked "(failed)" there, while the others keep the device scanning), and
+  Restart Bluetooth restarts the stack once (bluetoothd is shared).
 
 Linux only: Windows has one Bluetooth adapter.
 

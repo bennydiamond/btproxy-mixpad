@@ -73,3 +73,25 @@ func TestFromAptLists(t *testing.T) {
 		t.Errorf("empty dir: %q, %v", got, err)
 	}
 }
+
+// A list that cannot be read is skipped: the others still give the latest version. Only every list failing is
+// an error.
+func TestFromAptListsSkipsUnreadable(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "yuzi-co.github.io_btproxy_deb_dists_stable_main_binary-amd64_Packages"),
+		[]byte("Package: btproxy\nVersion: 0.8.0\n"))
+	bad := filepath.Join(dir, "yuzi-co.github.io_btproxy_deb_dists_stable_main_binary-arm64_Packages")
+	if err := os.Mkdir(bad, 0o755); err != nil { // a directory: reading it fails on every OS
+		t.Fatal(err)
+	}
+	if got, err := FromAptLists(dir); err != nil || got != "0.8.0" {
+		t.Errorf("got %q, %v; want 0.8.0", got, err)
+	}
+	only := t.TempDir()
+	if err := os.Mkdir(filepath.Join(only, "x_btproxy_Packages"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := FromAptLists(only); err == nil {
+		t.Error("no error with no list readable")
+	}
+}
