@@ -53,6 +53,7 @@ const (
 	wmRButtonUp       = 0x0205
 	wmApp             = 0x8000
 	wmTray            = wmApp + 1
+	wmQuitForSetup    = wmApp + 2 // from closeRunning, in another btproxy
 
 	nimAdd     = 0
 	nimModify  = 1
@@ -83,6 +84,7 @@ const (
 	idService    // Run as a service: install or uninstall
 	idServiceRun // Start or Stop service
 	idServiceUpdate
+	idInstall
 )
 
 const (
@@ -275,6 +277,9 @@ func trayWndProc(wnd, message, wParam, lParam uintptr) uintptr {
 	case uint32(message) == tray.taskbarCreated && tray.taskbarCreated != 0:
 		addIcon() // Explorer restarted
 		return 0
+	case message == wmQuitForSetup:
+		tray.app.stop("the installed btproxy is replaced or removed", false)
+		return 0
 	case message == wmQueryEndSession:
 		return 1
 	case message == wmEndSession && wParam != 0:
@@ -301,6 +306,9 @@ func showMenu(wnd uintptr) {
 		appendMenu(menu, mfString|mfGrayed, idStatus, statusText(st, len(nodes)))
 	}
 	appendMenu(menu, mfSeparator, 0, "")
+	if canInstall() {
+		appendMenu(menu, mfString, idInstall, "Install...")
+	}
 	auto := uint32(mfString)
 	if autostartEnabled(autostartValue) {
 		auto |= mfChecked
@@ -350,6 +358,8 @@ func showMenu(wnd uintptr) {
 		shellOpen(logPath)
 	case idService:
 		switchService()
+	case idInstall:
+		installFromTray(tray.app)
 	case idServiceUpdate:
 		// Windows asks for administrator rights, and the elevated btproxy reports the outcome itself.
 		if err := runElevated([]string{"-service", "update"}); err != nil && !errors.Is(err, errCancelled) {

@@ -30,7 +30,7 @@ backend passes an end-to-end test with `aioesphomeapi`.
 - Linux: raw advertisements from the HCI monitor, [several adapters](#several-adapters) as separate devices or
   pooled into one, connections kept off the router's [Wi-Fi channel](#wi-fi-next-to-the-adapter), recovery from
   hangs and adapter loss.
-- Windows: tray icon, Start with Windows, log file, [service](#windows-service) updated from the tray
+- Windows: installs itself, tray icon, Start with Windows, log file, [service](#windows-service) updated from the tray
   ([Windows](#windows)).
 - Packages: a signed OpenWrt feed with a LuCI page ([OpenWrt](#openwrt)), deb and rpm packages with signed apt and
   dnf repositories ([Debian, Ubuntu and Fedora](#debian-ubuntu-and-fedora)), and a [container image](#docker).
@@ -383,6 +383,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-tray` | on when there is no console | Windows tray icon |
 | `-log-file` | | also log to this file (Windows) |
 | `-service`, `-service-user` | | `install`, `update` or `uninstall` the Windows service, see [Windows service](#windows-service) |
+| `-setup` | | `install` or `uninstall` btproxy for this user, see [Installing](#installing) |
 
 ### Backends
 
@@ -524,9 +525,11 @@ scrape_configs:
 Windows 11 (tested) and Windows 10 2004+ (untested), pure Go over WinRT. Uses the default adapter, which must support LE and the central
 role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`, `-usb-reset` and `-raw-adverts` have no effect.
 
-- Tray menu: status, Start with Windows, Run as a service, Settings..., Open log, Quit. Quit, logoff and shutdown
+- Tray menu: status, Install... ([Installing](#installing)), Start with Windows, Run as a service, Settings..., Open log,
+  Quit. Quit, logoff and shutdown
   withdraw mDNS.
-- To update, quit the tray, replace `btproxy.exe` and start it again. With the service installed, the tray menu then
+- To update one that is not installed, quit the tray, replace `btproxy.exe` and start it again. With the service
+  installed, the tray menu then
   offers **Update service to** the new version.
 - Start with Windows writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\btproxy` without flags, so
   settings go in the settings file.
@@ -562,6 +565,33 @@ Differences from the Linux backends:
   fail at once.
 - Other programs' watchers keep the radio scanning during the scan pause. A stopped watcher is restarted
   (checked every 10 s, retried every 5 s).
+
+### Installing
+
+Start `btproxy.exe` from Explorer and it asks whether to install. You don't need administrator rights.
+
+- Yes copies it to `%LOCALAPPDATA%\Programs\btproxy`, adds it to the Start menu and Installed apps, turns on
+  Start with Windows and starts the copy. You can delete the download.
+- No runs it from where it is. It won't ask again, because it saves an empty settings file. To install later, choose
+  Install... from the tray icon.
+
+It asks only on a first start, with no flags, no settings file and Start with Windows off. If nobody answers within a
+minute, btproxy runs without installing, so a shortcut or task that starts it at logon never waits for long.
+
+To update, start the new `btproxy.exe` and answer Yes. It closes the installed btproxy, replaces it and starts
+it again. If you answer No, or the version isn't newer, the installed btproxy starts instead. A btproxy without a tray
+icon has to be closed by hand first.
+
+Windows Firewall keeps a rule per file, so it asks again for the installed copy. Allowing it takes administrator rights.
+
+To uninstall, use Installed apps. If the [service](#windows-service) is installed, Windows asks for administrator
+rights and the service goes too, for every user of the PC. Settings and logs stay. The service's settings replace the
+tray's, as they do when you untick Run as a service.
+
+`btproxy.exe -setup install` and `-setup uninstall` do the same from a prompt. Installing from a
+prompt restarts btproxy only if it was running.
+
+The service runs its own copy from `%ProgramFiles%\btproxy`, which only administrators can change.
 
 ### Windows service
 

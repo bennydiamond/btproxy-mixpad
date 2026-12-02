@@ -184,6 +184,9 @@ func settingsTable() []setting {
 			goos:  "windows", doc: "`install`, `update` or `uninstall` the Windows service, see [Windows service](#windows-service)"},
 		{name: "service-user", def: "", usage: "with -service install: the user (SID) who may start and stop the service from the tray; default: who installs it",
 			goos: "windows", docWith: "service"},
+		{name: "setup", def: "",
+			usage: "install or uninstall: copy btproxy to the Programs folder for this user, with a Start menu shortcut, an entry in Installed apps and Start with Windows, or remove that",
+			goos:  "windows", doc: "`install` or `uninstall` btproxy for this user, see [Installing](#installing)"},
 	}
 }
 
