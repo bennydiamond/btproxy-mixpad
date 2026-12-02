@@ -22,12 +22,16 @@ backend passes an end-to-end test with `aioesphomeapi`.
 - [Connection parameter](#connection-parameters) changes: exact on Linux, presets on Windows 11.
 - Active and passive scanning, mode changes from Home Assistant.
 - [Log streaming](#logs), diagnostic [sensors](#sensors), a scanning switch and restart buttons
-  ([Controls](#controls)), optional [encryption](#encryption).
+  ([Controls](#controls)), and an [update entity](#updates) with the latest release.
+- Optional [encryption](#encryption), with a key Home Assistant can [set](#key-set-by-home-assistant).
 - [mDNS](#mdns) discovery that skips container, VM and VPN interfaces.
-- A settings file and an optional password-protected [settings page](#settings-page).
-- Linux: raw advertisements from the HCI monitor, [several adapters](#several-adapters), recovery from hangs and
-  adapter loss.
-- Windows: tray icon, Start with Windows, log file, [service](#windows-service) ([Windows](#windows)).
+- A settings file, an optional password-protected [settings page](#settings-page) and optional
+  [Prometheus metrics](#metrics).
+- Linux: raw advertisements from the HCI monitor, [several adapters](#several-adapters) as separate devices or
+  pooled into one, connections kept off the router's [Wi-Fi channel](#wi-fi-next-to-the-adapter), recovery from
+  hangs and adapter loss.
+- Windows: tray icon, Start with Windows, log file, [service](#windows-service) updated from the tray
+  ([Windows](#windows)).
 - Packages: a signed OpenWrt feed with a LuCI page ([OpenWrt](#openwrt)), deb and rpm packages with signed apt and
   dnf repositories ([Debian, Ubuntu and Fedora](#debian-ubuntu-and-fedora)), and a [container image](#docker).
 
@@ -41,7 +45,7 @@ GATT connections and discover over mDNS. "?" means not checked.
 
 | Feature | btproxy | ESPHome ESP32 | denvera/bt-proxy |
 |---|---|---|---|
-| Runs on | Linux (no BlueZ needed), Windows 10 2004+ and 11; static binary, 3.7 to 5.2 MiB | ESP32 | Linux (BlueZ), Python |
+| Runs on | Linux (no BlueZ needed), Windows 10 2004+ and 11; static binary, 4.1 to 4.8 MiB on Linux, 8.1 MiB on Windows | ESP32 | Linux (BlueZ), Python |
 | Advertisements | Linux: raw from HCI monitor, else rebuilt; Windows: rebuilt | raw | rebuilt by bleak |
 | Passive scanning | Linux: kernel 5.10+; on BlueZ also `bluetoothd --experimental` | yes | yes |
 | Retry of radio connect failures | yes | ? | yes |
@@ -52,7 +56,7 @@ GATT connections and discover over mDNS. "?" means not checked.
 | Diagnostic sensors | proxy statistics and health | general ones if added in YAML | no |
 | Controls in Home Assistant | scanning switch, restart buttons | if added in YAML | no |
 | Advertisement filter | allow/deny lists | ? | no |
-| Several adapters | Linux: one device each | n/a | one per process |
+| Several adapters | Linux: one device each, or pooled into one | n/a | one per process |
 | Settings | flags, file, web page; LuCI page on OpenWrt; Windows tray | YAML, compiled in | flags |
 | Recovers from hangs | adapter hangs and loss; on BlueZ also `bluetoothd` restarts | n/a | restarts ?; on a hang it backs off and logs a hint |
 
@@ -148,8 +152,8 @@ pins a file install to that file, or with `opkg upgrade btproxy`.
 
 - Wi-Fi: set `avoid_wifi` to `auto` to keep Bluetooth connections off the channels the router's 2.4 GHz Wi-Fi
   uses, see [Wi-Fi next to the adapter](#wi-fi-next-to-the-adapter).
-- Flash: the package takes about 1.9 MB, on top of the stick's firmware. Removing BlueZ with its dependencies frees
-  roughly 3 MB (3.3 MB on the test router), unless something else needs them: `opkg remove bluez-daemon` and so on,
+- Flash: the mipsle package takes about 1.75 MB (1.47 MB for `btproxy-nobluez`), on top of the stick's firmware.
+  Removing BlueZ with its dependencies frees roughly 3 MB (3.3 MB on the test router), unless something else needs them: `opkg remove bluez-daemon` and so on,
   or `apk del bluez-daemon`. The package manager refuses when that does not fit. opkg asks for the whole package to
   be free even for an upgrade, which replaces the old copy: if `df /overlay` shows that it does fit, add
   `--force-space`.
@@ -185,8 +189,8 @@ from the [status file](#status-file) the service writes to `/var/run/btproxy-sta
 #### Without BlueZ
 
 `btproxy-nobluez`, in the feed and on the release page, is `btproxy` built without the `bluez` backend: it only
-drives the adapter through the kernel, as the [kernel backend](#backends) does. The binary is about 0.8 MB smaller
-(mipsle: 5.0 MB instead of 5.8 MB). On flash, which is compressed, the saving is about 0.2 MB.
+drives the adapter through the kernel, as the [kernel backend](#backends) does. The binary is about 0.85 MB smaller
+(mipsle: 4.1 MB instead of 5.0 MB). On flash, which is compressed, the package is about 0.3 MB smaller.
 
 It is not needed to do without BlueZ: `btproxy` does not depend on BlueZ either, and runs the kernel backend unless
 `bluetoothd` runs. Removing BlueZ is what frees most flash, about 3 MB (see Flash above).
@@ -314,14 +318,14 @@ CGO_ENABLED=0 GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -trimpath -ldfl
 CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags="-s -w -H windowsgui" -o dist/btproxy.exe ./cmd/btproxy
 ```
 
-Sizes: arm64 4.4 MiB, armv7 4.6 MiB, amd64 4.7 MiB, mipsle 5.2 MiB, Windows 3.7 MiB. Without
+Sizes: arm64 4.1 MiB, armv7 4.3 MiB, amd64 4.4 MiB, mipsle 4.8 MiB, Windows 8.1 MiB. Without
 `-H windowsgui` the Windows binary is a console program that logs like on Linux, with no tray.
 
-`-tags nobluez` leaves out BlueZ and D-Bus and makes `kernel` the default backend: arm64 3.8 MiB, armv7 3.9 MiB,
-amd64 4.1 MiB, mipsle 4.5 MiB. Releases have these builds only as the OpenWrt package `btproxy-nobluez`
-([Without BlueZ](#without-bluez)): on a router the saving is only about 0.2 MB of flash, as flash is compressed.
+`-tags nobluez` leaves out BlueZ and D-Bus and makes `kernel` the default backend: arm64 3.4 MiB, armv7 3.5 MiB,
+amd64 3.6 MiB, mipsle 3.9 MiB. Releases have these builds only as the OpenWrt package `btproxy-nobluez`
+([Without BlueZ](#without-bluez)): on a router the saving is only about 0.3 MB of flash, as flash is compressed.
 
-`-tags nonoise` leaves out API encryption (about 0.3 MiB less on mipsle, 4.9 MiB); such a build refuses to start when
+`-tags nonoise` leaves out API encryption (about 0.2 MiB less on mipsle, 4.6 MiB); such a build refuses to start when
 given a key:
 
 ```sh
