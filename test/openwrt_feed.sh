@@ -74,7 +74,9 @@ switch_variants() {
 	said=$(run "$pkg upgrade btproxy-nobluez luci-app-btproxy 2>&1") || fail "upgrading with btproxy-nobluez installed: $said"
 	pkg_installed btproxy-nobluez || fail "an upgrade swapped btproxy-nobluez back"
 
-	said=$(pkg_add btproxy 2>&1) || fail "switching back to btproxy: $said"
+	# apk still has btproxy in its world, which btproxy-nobluez stood in for: removing that brings btproxy back.
+	if [ "$pkg" = opkg ]; then back="opkg install btproxy"; else back="apk del btproxy-nobluez"; fi
+	said=$(run "$back" 2>&1) || fail "switching back to btproxy: $said"
 	btproxy_installed || fail "btproxy is not installed after switching back"
 	if pkg_installed btproxy-nobluez; then fail "btproxy-nobluez is still installed beside btproxy"; fi
 	pkg_installed luci-app-btproxy || fail "switching back to btproxy removed the LuCI page"
@@ -103,7 +105,7 @@ if [ "$pkg" = opkg ]; then
 	run "opkg list | grep -q '^luci-app-btproxy - $newversion-1'" || fail "the feed does not offer the LuCI page"
 	run "opkg list | grep -q '^btproxy-nobluez - $newversion-1'" || fail "the feed does not offer btproxy-nobluez"
 
-	pkg_install /pkg/old/btproxy-linux-amd64.ipk >/dev/null 2>&1 || fail "installing the older package from a file"
+	said=$(pkg_install /pkg/old/btproxy-linux-amd64.ipk 2>&1) || fail "installing the older package from a file: $said"
 	run 'opkg upgrade btproxy' >/dev/null 2>&1 || fail "upgrading from the feed"
 	run "opkg list-installed | grep -q '^btproxy - $newversion-1'" || fail "the upgrade did not reach the new version"
 	run 'opkg install --noaction luci-app-btproxy 2>&1 | grep -q "Installing luci-app-btproxy"' || fail "cannot install the LuCI page from the feed"
