@@ -223,6 +223,11 @@ func (a *app) run() {
 	if err := a.startUI(a.str("ui"), uiPassword, tokenLogin); err != nil {
 		fatal(log, "settings page", "err", err)
 	}
+	if addr := a.str("metrics"); addr != "" {
+		if err := a.startMetrics(addr, backend); err != nil {
+			log.Error("metrics not served", "listen", addr, "err", err) // optional: the proxy serves on
+		}
+	}
 	if path := a.str("status-file"); path != "" {
 		a.startStatusFile(path)
 	}

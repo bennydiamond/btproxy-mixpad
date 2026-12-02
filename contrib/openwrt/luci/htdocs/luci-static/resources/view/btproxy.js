@@ -265,6 +265,10 @@ return view.extend({
 			_('Home Assistant then sets a key in /etc/btproxy.key when it connects, and the proxy restarts with encryption. Until then anyone on the network could set one first.'));
 		o.rmempty = true;
 
+		o = s.option(form.Value, 'metrics', _('Metrics address'),
+			_('Serves Prometheus metrics at /metrics on this address, such as :9101. No password: keep it on a trusted network. Empty turns it off.'));
+		o.rmempty = true;
+
 		o = s.option(form.Value, 'bluetoothd_restart', _('Bluetooth restart command'),
 			_('BlueZ backend only. Runs when bluetoothd hangs, and for the restart button in Home Assistant. Empty turns both off.'));
 		o.rmempty = true;

@@ -322,6 +322,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-listen` | `:6053` | API address; see [several adapters](#several-adapters) |
 | `-mdns` | `true` | advertise over mDNS |
 | `-mdns-iface` | all up IPv4 interfaces except container, VM, VPN | comma-separated, see [mDNS](#mdns) |
+| `-metrics` | | Prometheus metrics address, see [Metrics](#metrics) |
 | `-encryption-key`, `-encryption-key-file` | | see [Encryption](#encryption); also `$BTPROXY_ENCRYPTION_KEY` |
 | `-encryption-provision` | `false` | let Home Assistant set the key; see [Encryption](#encryption) |
 | `-backend` | `auto`, `winrt` on Windows | `auto`, `kernel`, `bluez`, `winrt` or `fake`; see [Backends](#backends) |
@@ -452,6 +453,36 @@ feeds with `/var/run/btproxy-status.json`, and scripts. Only the user btproxy ru
 
 The server is a minimal HTTP/1.1 implementation (`net/http` would add about 4 MB; this adds 64 KB, with or
 without `-ui`): one request per connection, 16 KB body, 10 s per exchange, 8 connections.
+
+### Metrics
+
+`-metrics ADDRESS` (such as `:9101`) serves the numbers behind the diagnostic sensors at `/metrics`, in
+Prometheus' text format, for Prometheus, Grafana Agent or VictoriaMetrics. It is off by default, and it runs
+with or without the settings page: a server of its own, of the same minimal kind, with its own limit of 8
+connections. An address that cannot be bound is logged and the proxy serves on without metrics.
+
+| Metric | Type | |
+|---|---|---|
+| `btproxy_info{version,backend}` | gauge | always 1 |
+| `btproxy_uptime_seconds`, `btproxy_memory_bytes` | gauge | memory on Linux only |
+| `btproxy_clients`, `btproxy_connections`, `btproxy_connection_slots_free` | gauge | per `node` |
+| `btproxy_connect_attempts_total`, `btproxy_connects_made_total` | counter | per `node` |
+| `btproxy_adverts_total`, `btproxy_adverts_dropped_total` | counter | per `node`; `rate()` gives adverts per second |
+| `btproxy_scanner_running` | gauge | per `node`, 1 or 0 |
+| `btproxy_bluetoothd_restarts_total`, `btproxy_adapter_recoveries_total` | counter | per `node`, where the adapter counts them |
+
+`node` is the device name, one per adapter or pool (see [Several adapters](#several-adapters)).
+
+There is no password, as scrapers expect. Nothing in it is about devices nearby: counts only, no addresses
+or names. It does show the proxy's own name and version, as mDNS already does, and how busy it is, so keep it
+on a trusted network or on 127.0.0.1 with a local agent.
+
+```yaml
+scrape_configs:
+  - job_name: btproxy
+    static_configs:
+      - targets: ['router.lan:9101']
+```
 
 ## Windows
 

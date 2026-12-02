@@ -183,8 +183,14 @@ func (s *Server) slots() (connected, free int) {
 	return connected, s.cfg.MaxConnections - len(s.conns)
 }
 
-// rssMiB is the process's resident memory from /proc/self/statm, in MiB.
+// rssMiB is the process's resident memory, in MiB.
 func rssMiB() (float32, bool) {
+	b, ok := rssBytes()
+	return float32(b) / (1 << 20), ok
+}
+
+// rssBytes is the process's resident memory from /proc/self/statm.
+func rssBytes() (uint64, bool) {
 	b, err := os.ReadFile("/proc/self/statm")
 	if err != nil {
 		return 0, false
@@ -197,7 +203,7 @@ func rssMiB() (float32, bool) {
 	if err != nil {
 		return 0, false
 	}
-	return float32(pages*uint64(os.Getpagesize())) / (1 << 20), true
+	return pages * uint64(os.Getpagesize()), true
 }
 
 // sendEntities answers ListEntitiesRequest.
