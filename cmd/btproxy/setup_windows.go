@@ -56,15 +56,33 @@ func (s setup) version() string {
 	return v
 }
 
-// install copies the executable from and registers the copy, or replaces the installed one. An update leaves
-// Start with Windows as the user has it. A first install that fails is taken back.
+// registered tells whether btproxy is in Installed apps, even with its program gone.
+func (s setup) registered() bool {
+	k, err := registry.OpenKey(registry.CURRENT_USER, s.uninstallKey, registry.QUERY_VALUE)
+	if err != nil {
+		return false
+	}
+	k.Close()
+	return true
+}
+
+// install copies the executable from and registers the copy, or replaces the installed one. One that is in place
+// already is only registered. An update leaves Start with Windows as the user has it. A first install that fails
+// is taken back.
 func (s setup) install(from, version string) (err error) {
 	first := s.version() == ""
+	inPlace := sameFile(from, s.exe())
 	if first {
 		defer func() {
-			if err != nil {
-				s.remove()
+			if err == nil {
+				return
 			}
+			s.removeWith(func() error {
+				if inPlace {
+					return nil // the user's own file
+				}
+				return os.Remove(s.exe())
+			})
 		}()
 	}
 	b, err := os.ReadFile(from)
@@ -74,8 +92,10 @@ func (s setup) install(from, version string) (err error) {
 	if err := os.MkdirAll(s.dir, 0o755); err != nil {
 		return err
 	}
-	if err := replaceFile(s.exe(), b, 15*time.Second); err != nil {
-		return err
+	if !inPlace {
+		if err := replaceFile(s.exe(), b, 15*time.Second); err != nil {
+			return err
+		}
 	}
 	if err := os.WriteFile(s.icon(), iconData, 0o644); err != nil {
 		return err
@@ -118,6 +138,12 @@ func (s setup) register(version string, size int) error {
 // remove takes back what install did; what is already gone is no error. Start with Windows goes only if it
 // starts the installed copy. The folder goes only if nothing else is in it.
 func (s setup) remove() error {
+	return s.removeWith(func() error { return os.Remove(s.exe()) })
+}
+
+// removeWith is remove with another way to delete the program. The program goes last, and only once the rest has:
+// the Installed apps entry needs it to try again.
+func (s setup) removeWith(deleteExe func() error) error {
 	var errs []error
 	gone := func(err error) {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
@@ -128,13 +154,28 @@ func (s setup) remove() error {
 		gone(setAutostart(s.runValue, false, ""))
 	}
 	gone(os.Remove(s.shortcut))
-	gone(os.Remove(s.exe()))
 	gone(os.Remove(s.icon()))
-	os.Remove(s.dir)
-	if len(errs) == 0 { // else the entry stays, to try again
+	if len(errs) == 0 {
+		gone(deleteExe())
+	}
+	if len(errs) == 0 {
+		os.Remove(s.dir)
 		gone(registry.DeleteKey(registry.CURRENT_USER, s.uninstallKey))
 	}
 	return errors.Join(errs...)
+}
+
+// sameFile tells whether two paths name the same file, by whatever links.
+func sameFile(a, b string) bool {
+	if strings.EqualFold(a, b) {
+		return true
+	}
+	fa, err := os.Stat(a)
+	if err != nil {
+		return false
+	}
+	fb, err := os.Stat(b)
+	return err == nil && os.SameFile(fa, fb)
 }
 
 // autostartTarget is the program the Start with Windows value runs, "" without one.
@@ -209,8 +250,12 @@ func setupMain(a *app) {
 	case "":
 	case "install":
 		exe, err := os.Executable()
+		var wasRunning bool
 		if err == nil {
-			err = s.upgrade(exe)
+			wasRunning, err = s.upgrade(exe)
+		}
+		if err == nil && wasRunning {
+			err = startExe(s.exe())
 		}
 		setupDone("Installed btproxy "+version+" in "+s.dir+".", err)
 	case "uninstall":
@@ -225,7 +270,7 @@ func setupMain(a *app) {
 	if err != nil {
 		return
 	}
-	facts := startFacts{own: version, installed: s.version(), inPlace: strings.EqualFold(exe, s.exe()),
+	facts := startFacts{own: version, installed: s.version(), inPlace: sameFile(exe, s.exe()),
 		// The executable Windows starts at logon is run without flags too, with nobody there to answer.
 		interactive: a.boolean("tray") && len(os.Args) == 1 && os.Getenv(envWaitPID) == "" &&
 			!strings.EqualFold(autostartTarget(s.runValue), exe)}
@@ -234,35 +279,47 @@ func setupMain(a *app) {
 	}
 	switch decideStart(facts) {
 	case startAsk:
-		if !askYesNo("Install btproxy?\n\nCopies it to your Programs folder, adds it to the Start menu and Installed " +
+		switch ask("Install btproxy?\n\nCopies it to your Programs folder, adds it to the Start menu and Installed " +
 			"apps, and starts it with Windows. No administrator rights are needed.\n\nNo runs it from here; Install... " +
 			"in its tray menu does it later.") {
+		case idYes:
+		case idNo:
 			if err := saveConfig(a.configPath, map[string]string{}); err != nil { // so that it is not asked again
 				a.log.Warn("settings file", "path", a.configPath, "err", err)
 			}
 			return
+		default: // nobody is there
+			return
 		}
 	case startUpdate:
-		if !askYesNo("Update btproxy from " + facts.installed + " to " + version + "?\n\nThe installed btproxy is closed, " +
-			"replaced and started again.") {
-			os.Exit(0)
+		if ask("Update btproxy from "+facts.installed+" to "+version+"?\n\nThe installed btproxy is closed, "+
+			"replaced and started again.") != idYes {
+			if len(running(s.exe())) > 0 {
+				os.Exit(0)
+			}
+			startInstalledCopy(a, s)
 		}
 	case startInstalled:
-		if err := startExe(s.exe()); err != nil {
-			a.log.Error("start the installed btproxy", "err", err)
-			messageBox("Start "+s.exe()+": "+err.Error(), true)
-			os.Exit(1)
-		}
-		os.Exit(0)
+		startInstalledCopy(a, s)
 	default:
 		return
 	}
-	if err = s.upgrade(exe); err == nil {
+	if _, err = s.upgrade(exe); err == nil {
 		err = startExe(s.exe())
 	}
 	if err != nil {
 		a.log.Error("install", "err", err)
 		messageBox("Install btproxy: "+err.Error(), true)
+		os.Exit(1)
+	}
+	os.Exit(0)
+}
+
+// startInstalledCopy starts the installed btproxy in place of this one. It does not return.
+func startInstalledCopy(a *app, s setup) {
+	if err := startExe(s.exe()); err != nil {
+		a.log.Error("start the installed btproxy", "err", err)
+		messageBox("Start "+s.exe()+": "+err.Error(), true)
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -284,15 +341,17 @@ func setupDone(msg string, err error) {
 	os.Exit(0)
 }
 
-// upgrade installs the executable from, closing the installed btproxy first if it runs.
-func (s setup) upgrade(from string) error {
-	if strings.EqualFold(from, s.exe()) {
-		return errors.New("this is the installed copy")
+// upgrade installs the executable from, closing the installed btproxy first if it runs, and tells whether it did.
+// If installing then fails, the old copy is started again.
+func (s setup) upgrade(from string) (wasRunning bool, err error) {
+	n, err := closeRunning(s.exe())
+	if err == nil {
+		err = s.install(from, version)
 	}
-	if err := closeRunning(s.exe()); err != nil {
-		return err
+	if err != nil && n > 0 {
+		startExe(s.exe())
 	}
-	return s.install(from, version)
+	return n > 0, err
 }
 
 // installFromTray is the tray menu's Install...: the installed copy takes over from this btproxy.
@@ -304,7 +363,7 @@ func installFromTray(a *app) {
 	s := userSetup()
 	exe, err := os.Executable()
 	if err == nil {
-		err = s.upgrade(exe)
+		_, err = s.upgrade(exe)
 	}
 	if err == nil {
 		err = startExe(s.exe())
@@ -323,7 +382,7 @@ func canInstall() bool { return len(os.Args) == 1 && userSetup().version() == ""
 
 // uninstall is what Installed apps runs, from the installed copy. It does not return.
 func uninstall(s setup) {
-	if s.version() == "" {
+	if !s.registered() {
 		setupDone("", errors.New("btproxy is not installed"))
 	}
 	question := "Uninstall btproxy?\n\nSettings and logs stay."
@@ -339,10 +398,10 @@ func uninstall(s setup) {
 		if err := runElevated([]string{"-service", "uninstall"}); errors.Is(err, errCancelled) {
 			os.Exit(0)
 		} else if err != nil {
-			os.Exit(1) // its own message box said why
+			setupDone("", fmt.Errorf("removing the service: %w", err))
 		}
 	}
-	err := closeRunning(s.exe())
+	_, err := closeRunning(s.exe())
 	if err == nil {
 		err = s.removeRunning()
 	}
@@ -350,25 +409,23 @@ func uninstall(s setup) {
 }
 
 // removeRunning is remove for the copy that runs this: a running executable cannot be deleted, but it can be
-// moved, so it goes to the temporary folder and a shell deletes it there once this process has exited.
+// moved, so it goes next to its folder, on the same drive, and a shell deletes it there once this process has
+// exited.
 func (s setup) removeRunning() error {
 	self, err := os.Executable()
 	if err != nil {
 		return err
 	}
-	if !strings.EqualFold(self, s.exe()) {
+	if !sameFile(self, s.exe()) {
 		return s.remove()
 	}
-	moved := filepath.Join(os.TempDir(), "btproxy-uninstalled-"+strconv.Itoa(os.Getpid())+".exe")
-	if err := os.Rename(self, moved); err != nil {
-		return err
-	}
-	if err := s.remove(); err != nil {
+	moved := filepath.Join(filepath.Dir(s.dir), "btproxy-uninstalled-"+strconv.Itoa(os.Getpid())+".exe")
+	if err := s.removeWith(func() error { return os.Rename(s.exe(), moved) }); err != nil {
 		return err
 	}
 	system, err := windows.GetSystemDirectory()
 	if err != nil {
-		return nil // only the file in the temporary folder is left
+		return nil // only the moved file is left
 	}
 	// The path comes by way of the environment, where cmd does not take anything in it as syntax.
 	cmd := exec.Command(filepath.Join(system, "cmd.exe"))
@@ -382,20 +439,39 @@ func (s setup) removeRunning() error {
 
 // startExe starts a btproxy that waits for this one to exit before it takes the port.
 func startExe(exe string) error {
-	cmd := exec.Command(exe)
-	cmd.Env = append(os.Environ(), envWaitPID+"="+strconv.Itoa(os.Getpid()))
-	cmd.Dir = filepath.Dir(exe)
-	if err := cmd.Start(); err != nil {
+	p, err := os.StartProcess(exe, []string{exe}, &os.ProcAttr{
+		Env: append(os.Environ(), envWaitPID+"="+strconv.Itoa(os.Getpid())), Dir: filepath.Dir(exe),
+		// As in restartSelf: without them the copy would log to NUL in place of its log file.
+		Files: []*os.File{os.Stdin, os.Stdout, os.Stderr},
+	})
+	if err != nil {
 		return err
 	}
-	return cmd.Process.Release()
+	return p.Release()
 }
 
 const (
 	mbYesNo = 0x4
 	idYes   = 6
+	idNo    = 7
 )
 
+// askTimeout is how long a question at start waits: a btproxy that a shortcut or a task starts at logon must not
+// wait for someone to come.
+const askTimeout = time.Minute
+
+var pMessageBoxTimeout = user32.NewProc("MessageBoxTimeoutW")
+
+// ask asks a Yes/No question, and gives up after askTimeout. MessageBoxTimeout is not documented, but has been there
+// since Windows XP.
+func ask(question string) int {
+	r, _, _ := pMessageBoxTimeout.Call(0, uintptr(unsafe.Pointer(windows.StringToUTF16Ptr(noNUL(question)))),
+		uintptr(unsafe.Pointer(windows.StringToUTF16Ptr("btproxy"))),
+		mbYesNo|windows.MB_ICONQUESTION|windows.MB_SETFOREGROUND, 0, uintptr(askTimeout/time.Millisecond))
+	return int(r)
+}
+
+// askYesNo asks someone who is there: it waits for the answer.
 func askYesNo(question string) bool {
 	r, _ := windows.MessageBox(0, windows.StringToUTF16Ptr(noNUL(question)), windows.StringToUTF16Ptr("btproxy"),
 		mbYesNo|windows.MB_ICONQUESTION|windows.MB_SETFOREGROUND)
@@ -413,27 +489,66 @@ var (
 	errInstalledRunning       = errors.New("the installed btproxy is still running: quit it and try again")
 )
 
-// closeRunning asks every btproxy with a tray icon that runs from exe, other than this one, to quit, and waits
-// for them.
-func closeRunning(exe string) error {
-	class := windows.StringToUTF16Ptr("btproxyTray")
-	var wnd uintptr
-	for {
-		wnd, _, _ = pFindWindowEx.Call(0, wnd, uintptr(unsafe.Pointer(class)), 0)
-		if wnd == 0 {
-			return nil
+// closeTimeout is how long closeRunning waits for a copy to show its tray window, and then to exit.
+var closeTimeout = 20 * time.Second
+
+// closeRunning asks every btproxy that runs from exe, other than this one, to quit, waits for them and returns how
+// many there were. One without a tray window, which cannot be asked, is an error.
+func closeRunning(exe string) (int, error) {
+	n := 0
+	for _, pid := range running(exe) {
+		wnd := trayWindow(pid)
+		// One that is just starting has no window yet.
+		for deadline := time.Now().Add(closeTimeout); wnd == 0 && processPath(pid) != ""; wnd = trayWindow(pid) {
+			if time.Now().After(deadline) {
+				return n, errInstalledRunning
+			}
+			time.Sleep(200 * time.Millisecond)
 		}
-		var pid uint32
-		pGetWindowThreadProcessID.Call(wnd, uintptr(unsafe.Pointer(&pid)))
-		if pid == uint32(os.Getpid()) || !strings.EqualFold(processPath(pid), exe) {
+		if wnd != 0 {
+			pPostMessage.Call(wnd, wmQuitForSetup, 0, 0)
+		}
+		waitExit(pid, closeTimeout)
+		if processPath(pid) != "" {
+			return n, errInstalledRunning
+		}
+		n++
+	}
+	return n, nil
+}
+
+// running lists the processes, other than this one, that run from exe.
+func running(exe string) (pids []uint32) {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return nil
+	}
+	defer windows.CloseHandle(snap)
+	e := windows.ProcessEntry32{}
+	e.Size = uint32(unsafe.Sizeof(e))
+	for err = windows.Process32First(snap, &e); err == nil; err = windows.Process32Next(snap, &e) {
+		if e.ProcessID == uint32(os.Getpid()) || !strings.EqualFold(windows.UTF16ToString(e.ExeFile[:]), filepath.Base(exe)) {
 			continue
 		}
-		pPostMessage.Call(wnd, wmQuitForSetup, 0, 0)
-		waitExit(pid, 20*time.Second)
-		if processPath(pid) != "" {
-			return errInstalledRunning
+		if p := processPath(e.ProcessID); p != "" && sameFile(p, exe) {
+			pids = append(pids, e.ProcessID)
 		}
-		wnd = 0 // it is gone, and with it the place in the list
+	}
+	return pids
+}
+
+// trayWindow is the process's tray window, 0 if it has none.
+func trayWindow(pid uint32) uintptr {
+	class := windows.StringToUTF16Ptr("btproxyTray")
+	for wnd := uintptr(0); ; {
+		if wnd, _, _ = pFindWindowEx.Call(0, wnd, uintptr(unsafe.Pointer(class)), 0); wnd == 0 {
+			return 0
+		}
+		var p uint32
+		pGetWindowThreadProcessID.Call(wnd, uintptr(unsafe.Pointer(&p)))
+		if p == pid {
+			return wnd
+		}
 	}
 }
 
@@ -491,7 +606,10 @@ func createShortcut(path, target, icon string) error {
 // comObject is a COM interface pointer.
 type comObject struct{ vtbl *[32]uintptr }
 
-// call calls the method at index in the interface's table, one that returns an HRESULT.
+// call calls the method at index in the interface's table, one that returns an HRESULT. The pragma keeps what the
+// arguments point to alive and in place, as it does for a system call.
+//
+//go:uintptrescapes
 func (o *comObject) call(index int, args ...uintptr) error {
 	r, _, _ := syscall.SyscallN(o.vtbl[index], append([]uintptr{uintptr(unsafe.Pointer(o))}, args...)...)
 	if int32(r) < 0 {

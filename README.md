@@ -576,13 +576,17 @@ are needed:
 - **No** runs it from where it is, and writes an empty settings file so as not to ask again. **Install...** in the
   tray menu does it later.
 
-It does not ask with any flag, without a tray, or when there is a settings file or Start with Windows is on: a
-btproxy set up before an update keeps starting as it did.
+It does not ask with any flag, without a tray, or when there is a settings file or Start with Windows is on. With no
+answer within a minute it runs as if it had not asked, since a shortcut or a task may have started it at logon.
 
 - To update, start the new `btproxy.exe`: it asks, closes the installed one, replaces it and starts it again. An
-  older or the same version starts the installed copy instead.
+  older or the same version, or No, starts the installed copy instead. One that runs without a tray has to be quit
+  by hand first.
+- Windows Firewall asks again for the installed copy, as its rules are per file. Allowing it takes administrator
+  rights.
 - To uninstall, use Installed apps. It removes the program, its shortcut, Start with Windows, and after asking for
-  administrator rights the [service](#windows-service), if that is installed. Settings and logs stay.
+  administrator rights the [service](#windows-service), if that is installed, for every user of the PC. Settings and logs stay; the service's
+  settings replace the tray's, as when it is unticked.
 - `btproxy.exe -setup install` and `-setup uninstall` do the same from a prompt. Install there does not start it.
 
 The service is separate: it runs its own copy from `%ProgramFiles%\btproxy`, which only administrators may change.

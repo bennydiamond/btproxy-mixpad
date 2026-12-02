@@ -76,10 +76,10 @@ func setBackendOptions(a *app) {
 
 func main() {
 	a, err := newApp(flag.NewFlagSet("btproxy", flag.ExitOnError), os.Args[1:])
+	setupMain(a) // before the settings file's error: uninstalling must not need it
 	if err != nil {
 		fatal(a.log, "settings file", "path", a.configPath, "err", err)
 	}
-	setupMain(a)
 	if serviceMain(a) {
 		return
 	}

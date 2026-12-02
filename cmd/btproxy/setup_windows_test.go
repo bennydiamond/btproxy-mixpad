@@ -8,10 +8,9 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
-	"unsafe"
 
-	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
@@ -206,7 +205,8 @@ func init() {
 	os.Exit(0)
 }
 
-// The installed copy removes itself while it runs, and what it moved to the temporary folder goes too.
+// The installed copy removes itself while it runs, and what it moved aside goes too. It stays on its own drive: the
+// temporary folder may be on another.
 func TestSetupRemoveRunning(t *testing.T) {
 	s := testSetup(t)
 	if err := s.install(os.Args[0], "1.0.0"); err != nil {
@@ -225,8 +225,11 @@ func TestSetupRemoveRunning(t *testing.T) {
 	if _, err := os.Stat(s.dir); err == nil || s.version() != "" {
 		t.Error("still installed")
 	}
+	if left, _ := os.ReadDir(temp); len(left) != 0 {
+		t.Error("moved to the temporary folder")
+	}
 	waitFor(t, "the moved executable to go", func() bool {
-		left, _ := os.ReadDir(temp)
+		left, _ := os.ReadDir(filepath.Dir(s.dir))
 		return len(left) == 0
 	})
 }
@@ -252,9 +255,10 @@ func TestCloseRunning(t *testing.T) {
 	}
 	other, installed := start(os.Args[0], "127.0.0.1:16061"), start(s.exe(), "127.0.0.1:16062")
 	waitFor(t, "both tray windows", func() bool {
-		return hasTray(uint32(other.Process.Pid)) && hasTray(uint32(installed.Process.Pid))
+		return trayWindow(uint32(other.Process.Pid)) != 0 && trayWindow(uint32(installed.Process.Pid)) != 0
 	})
-	if err := closeRunning(s.exe()); err != nil {
+	if n, err := closeRunning(s.exe()); err != nil || n != 1 {
+		t.Errorf("closed %d", n)
 		t.Fatal(err)
 	}
 	if processPath(uint32(installed.Process.Pid)) != "" {
@@ -268,16 +272,88 @@ func TestCloseRunning(t *testing.T) {
 	}
 }
 
-func hasTray(pid uint32) bool {
-	class := windows.StringToUTF16Ptr("btproxyTray")
-	for wnd := uintptr(0); ; {
-		if wnd, _, _ = pFindWindowEx.Call(0, wnd, uintptr(unsafe.Pointer(class)), 0); wnd == 0 {
-			return false
-		}
-		var p uint32
-		pGetWindowThreadProcessID.Call(wnd, uintptr(unsafe.Pointer(&p)))
-		if p == pid {
-			return true
-		}
+// A removal that fails keeps the program and the entry that starts it, so that it can be tried again.
+func TestSetupRemoveAgain(t *testing.T) {
+	s := testSetup(t)
+	if err := s.install(os.Args[0], "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(s.shortcut)
+	blocker := filepath.Join(s.shortcut, "file") // a folder with something in it cannot be removed
+	os.Mkdir(s.shortcut, 0o755)
+	os.WriteFile(blocker, nil, 0o644)
+	if err := s.remove(); err == nil {
+		t.Fatal("no error")
+	}
+	if s.version() == "" {
+		t.Fatal("the program or its entry is gone")
+	}
+	os.Remove(blocker)
+	if err := s.remove(); err != nil || s.registered() {
+		t.Errorf("trying again: %v", err)
+	}
+}
+
+// With the program gone, the entry can still be removed.
+func TestSetupRemoveWithoutProgram(t *testing.T) {
+	s := testSetup(t)
+	if err := s.install(os.Args[0], "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(s.exe())
+	if !s.registered() {
+		t.Error("not registered")
+	}
+	if err := s.remove(); err != nil || s.registered() {
+		t.Error(err)
+	}
+}
+
+// An executable the user put in the folder is registered where it is, and a failure does not delete it.
+func TestSetupInstallInPlace(t *testing.T) {
+	s := testSetup(t)
+	os.MkdirAll(s.dir, 0o755)
+	os.WriteFile(s.exe(), []byte("by hand"), 0o755)
+	broken := s
+	broken.shortcut = filepath.Join(t.TempDir(), "missing", "btproxy.lnk")
+	if err := broken.install(s.exe(), "1.0.0"); err == nil {
+		t.Fatal("no error")
+	}
+	if b, _ := os.ReadFile(s.exe()); string(b) != "by hand" {
+		t.Fatal("the failed install removed the executable")
+	}
+	if err := s.install(s.exe(), "1.0.0"); err != nil || s.version() != "1.0.0" {
+		t.Errorf("%v, version %q", err, s.version())
+	}
+}
+
+// A copy with no tray window cannot be asked to quit: that is an error, not a copy overlooked.
+func TestCloseRunningNoTray(t *testing.T) {
+	defer func(d time.Duration) { closeTimeout = d }(closeTimeout)
+	closeTimeout = time.Second
+	s := testSetup(t)
+	if err := s.install(os.Args[0], "1.0.0"); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command(s.exe(), append(testChildArgs, "-backend", "fake", "-mdns=false", "-listen", "127.0.0.1:0")...)
+	cmd.Env = append(os.Environ(), "BTPROXY_RUN_MAIN=1")
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { cmd.Process.Kill(); cmd.Wait() })
+	if n, err := closeRunning(s.exe()); err == nil || n != 0 {
+		t.Errorf("closed %d, %v", n, err)
+	}
+}
+
+// -setup works with a settings file that does not parse: uninstalling must not need it.
+func TestSetupBrokenSettings(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	os.WriteFile(path, []byte("{"), 0o644)
+	cmd := exec.Command(os.Args[0], "-tray=false", "-config", path, "-setup", "bogus")
+	cmd.Env = append(os.Environ(), "BTPROXY_RUN_MAIN=1")
+	out, _ := cmd.CombinedOutput()
+	if !strings.Contains(string(out), `unknown command "bogus"`) {
+		t.Errorf("%s", out)
 	}
 }
