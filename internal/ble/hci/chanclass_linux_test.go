@@ -40,7 +40,7 @@ func TestCmdComplete(t *testing.T) {
 
 func TestCmdCompleteFilter(t *testing.T) {
 	f := cmdCompleteFilter(opLESetChannelMap)
-	if len(f) != 14 || f[12] != 0x14 || f[13] != 0x20 {
+	if len(f) != 16 || f[12] != 0x14 || f[13] != 0x20 {
 		t.Fatalf("filter % x", f)
 	}
 }
