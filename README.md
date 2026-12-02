@@ -585,9 +585,11 @@ answer within a minute it runs as if it had not asked, since a shortcut or a tas
 - Windows Firewall asks again for the installed copy, as its rules are per file. Allowing it takes administrator
   rights.
 - To uninstall, use Installed apps. It removes the program, its shortcut, Start with Windows, and after asking for
-  administrator rights the [service](#windows-service), if that is installed, for every user of the PC. Settings and logs stay; the service's
+  administrator rights the [service](#windows-service), if that is installed, for every user of the PC. Settings and
+  logs stay; the service's
   settings replace the tray's, as when it is unticked.
-- `btproxy.exe -setup install` and `-setup uninstall` do the same from a prompt. Install there does not start it.
+- `btproxy.exe -setup install` and `-setup uninstall` do the same from a prompt. Install there starts the copy only if
+  one was running.
 
 The service is separate: it runs its own copy from `%ProgramFiles%\btproxy`, which only administrators may change.
 
