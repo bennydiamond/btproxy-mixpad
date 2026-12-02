@@ -154,9 +154,10 @@ pins a file install to that file, or with `opkg upgrade btproxy`.
   be free even for an upgrade, which replaces the old copy: if `df /overlay` shows that it does fit, add
   `--force-space`.
 - `btproxy-nobluez`, in the feed and on the release page, is the same without BlueZ support: the `kernel` backend
-  only, about 0.2 MB less flash. It replaces `btproxy`, and the other way round, keeping the settings and the LuCI
-  page: `apk add btproxy-nobluez` or `opkg install btproxy-nobluez`, and the same with `btproxy` to go back. Upgrade
-  it with `apk upgrade btproxy-nobluez` or `opkg upgrade btproxy-nobluez`.
+  only, about 0.2 MB less flash. Install it instead of `btproxy`, or switch with
+  `apk add btproxy-nobluez '!btproxy'` or `opkg remove --force-depends btproxy && opkg install btproxy-nobluez`, and
+  back the same way with the names swapped. The settings and the LuCI page stay. Upgrade it with
+  `apk upgrade btproxy-nobluez` or `opkg upgrade btproxy-nobluez`.
 - The stick's firmware is yours to pick: install it too, such as `rtl8761bu-firmware`.
 - Settings: the LuCI page below, or `/etc/config/btproxy`, then `uci commit btproxy && /etc/init.d/btproxy reload`.
   An option set there locks that field on the settings page, and an empty one leaves the field to the page.

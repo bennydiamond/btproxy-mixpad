@@ -49,22 +49,23 @@ boot_router -v "$old:/pkg/old:ro" -v "$work:/work"
 run 'mkdir -p /www/feed; cp -r /work/feed/* /www/feed/; uhttpd -p 127.0.0.1:8000 -h /www'
 sleep 1
 
-# Moves from btproxy to btproxy-nobluez and back with the package manager's add command alone. The two replace each
-# other: the LuCI page, which depends on btproxy, stays installed, the settings stay, and an upgrade does not swap the
-# package back. Ends as it started, with btproxy installed and the LuCI page not.
+# Moves from btproxy to btproxy-nobluez and back with the commands the README gives. The two conflict, and both
+# provide btproxy-any, which the LuCI page depends on: the page stays installed, the settings stay, and an upgrade
+# does not swap the package back. Ends as it started, with btproxy installed and the LuCI page not.
 switch_variants() {
-	# btproxy by that name, not a package that provides it.
 	if [ "$pkg" = opkg ]; then
-		btproxy_installed() { run 'opkg list-installed | grep -q "^btproxy - "'; }
+		to_nobluez='opkg remove --force-depends btproxy && opkg install btproxy-nobluez'
+		to_bluez='opkg remove --force-depends btproxy-nobluez && opkg install btproxy'
 	else
-		btproxy_installed() { run 'apk list -I | grep -q "^btproxy-[0-9]"'; }
+		to_nobluez="apk add btproxy-nobluez '!btproxy'"
+		to_bluez="apk add btproxy '!btproxy-nobluez'"
 	fi
 	pkg_add luci-app-btproxy >/dev/null 2>&1 || fail "installing the LuCI page from the feed"
 	run 'uci set btproxy.main.name=switch-test && uci commit btproxy' || fail "changing a setting"
 
-	said=$(pkg_add btproxy-nobluez 2>&1) || fail "switching to btproxy-nobluez: $said"
+	said=$(run "$to_nobluez" 2>&1) || fail "switching to btproxy-nobluez: $said"
 	pkg_installed btproxy-nobluez || fail "btproxy-nobluez is not installed after switching to it"
-	if btproxy_installed; then fail "btproxy is still installed beside btproxy-nobluez"; fi
+	if pkg_installed btproxy; then fail "btproxy is still installed beside btproxy-nobluez"; fi
 	pkg_installed luci-app-btproxy || fail "switching to btproxy-nobluez removed the LuCI page"
 	run '/usr/bin/btproxy -h 2>&1 | grep -q "default \"kernel\""' || fail "the binary is not the one without BlueZ"
 	[ "$(run 'uci -q get btproxy.main.name')" = switch-test ] || fail "switching to btproxy-nobluez lost the settings"
@@ -74,20 +75,13 @@ switch_variants() {
 	said=$(run "$pkg upgrade btproxy-nobluez luci-app-btproxy 2>&1") || fail "upgrading with btproxy-nobluez installed: $said"
 	pkg_installed btproxy-nobluez || fail "an upgrade swapped btproxy-nobluez back"
 
-	# Back the way the README says: the LuCI page depends on btproxy, so opkg has to be told to remove its provider.
-	if [ "$pkg" = opkg ]; then
-		back="opkg remove --force-depends btproxy-nobluez && opkg install btproxy"
-		state="opkg list-installed | grep btproxy"
-	else
-		back="apk del btproxy-nobluez && apk add btproxy"
-		state="cat /etc/apk/world; apk list -I | grep btproxy"
-	fi
-	said=$(run "$back" 2>&1) || fail "switching back to btproxy: $said"
-	btproxy_installed || fail "btproxy is not installed after switching back: $said; now: $(run "$state" 2>&1)"
+	said=$(run "$to_bluez" 2>&1) || fail "switching back to btproxy: $said"
+	pkg_installed btproxy || fail "btproxy is not installed after switching back"
 	if pkg_installed btproxy-nobluez; then fail "btproxy-nobluez is still installed beside btproxy"; fi
 	pkg_installed luci-app-btproxy || fail "switching back to btproxy removed the LuCI page"
 	run '/usr/bin/btproxy -h 2>&1 | grep -q "default \"auto\""' || fail "the binary is not the one with BlueZ"
 	[ "$(run 'uci -q get btproxy.main.name')" = switch-test ] || fail "switching back to btproxy lost the settings"
+	run '/etc/init.d/btproxy enabled' || fail "the service is not enabled after switching back to btproxy"
 
 	pkg_remove luci-app-btproxy >/dev/null 2>&1 || fail "removing the LuCI page"
 }

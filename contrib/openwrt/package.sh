@@ -18,21 +18,22 @@ binary=$3
 out=$4
 variant=${5:-}
 apkversion=$(echo "$version" | tr - _) # apk's form of a pre-release: 1.0.0_rc1
-# btproxy-nobluez stands in for btproxy and replaces it. apk takes a versioned "provides" as the name itself, so it
-# never installs both. btproxy says nothing of btproxy-nobluez: with that, opkg could not resolve btproxy at all.
+# Both packages provide btproxy-any, which luci-app-btproxy depends on, as OpenWrt's own variants do (wpad-any).
+# Providing btproxy itself would leave opkg unable to resolve btproxy at all.
 case $variant in
 "")
 	name=btproxy
-	relations=
-	set --
+	relations='Provides: btproxy-any
+Conflicts: btproxy-nobluez
+'
+	set -- --info "provides:btproxy-any=$apkversion-r1" --info "replaces:btproxy-nobluez"
 	;;
 nobluez)
 	name=btproxy-nobluez
-	relations='Provides: btproxy
+	relations='Provides: btproxy-any
 Conflicts: btproxy
-Replaces: btproxy
 '
-	set -- --info "provides:btproxy=$apkversion-r1" --info "replaces:btproxy"
+	set -- --info "provides:btproxy-any=$apkversion-r1" --info "replaces:btproxy"
 	;;
 *)
 	echo "unknown variant: $variant" >&2
