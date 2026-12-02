@@ -107,8 +107,10 @@ jobs:
           GOARCH=amd64 go build -ldflags="-X main.version=0.0.1" -o work/amd64-old ./cmd/btproxy
           GOARCH=amd64 go build -ldflags="-X main.version=0.0.2" -o work/amd64-new ./cmd/btproxy
           GOARCH=mipsle GOMIPS=softfloat go build -ldflags="-X main.version=0.0.2" -o work/mipsle-new ./cmd/btproxy
+          GOARCH=amd64 go build -tags nobluez -ldflags="-X main.version=0.0.2" -o work/amd64-nobluez-new ./cmd/btproxy
           contrib/openwrt/package-all.sh 0.0.1 work/old amd64=work/amd64-old
-          contrib/openwrt/package-all.sh 0.0.2 work/new amd64=work/amd64-new mipsle=work/mipsle-new
+          contrib/openwrt/package-all.sh 0.0.2 work/new amd64=work/amd64-new mipsle=work/mipsle-new \
+            amd64-nobluez=work/amd64-nobluez-new
       - name: Check the LuCI view's syntax
         run: node -e "new Function(require('fs').readFileSync('contrib/openwrt/luci/htdocs/luci-static/resources/view/btproxy.js', 'utf8'))"
       - run: test/openwrt_package.sh "${{ matrix.version }}" work/new work/old

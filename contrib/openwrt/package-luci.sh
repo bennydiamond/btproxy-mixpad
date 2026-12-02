@@ -45,7 +45,7 @@ size=$(wc -c < "$ipk/data.tar.gz")
 cat > "$ipk/control/control" <<CONTROL
 Package: luci-app-btproxy
 Version: $version-1
-Depends: luci-base, btproxy
+Depends: luci-base, btproxy-any
 Section: luci
 Architecture: all
 Installed-Size: $size
@@ -67,7 +67,7 @@ apk mkpkg \
 	--info "arch:noarch" \
 	--info "license:MIT" \
 	--info "url:$url" \
-	--info "depends:luci-base btproxy" \
+	--info "depends:luci-base btproxy-any" \
 	--script "post-install:$work/refresh" \
 	--script "post-upgrade:$work/refresh" \
 	--script "post-deinstall:$work/refresh" \

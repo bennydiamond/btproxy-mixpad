@@ -36,6 +36,9 @@ func TestLinuxUpdateSource(t *testing.T) {
 	if _, err := src.fetch(context.Background()); err == nil {
 		t.Error("no error while the list is missing")
 	}
+	if !strings.HasSuffix(src.howto, "opkg upgrade "+wantOpkgPackage) {
+		t.Errorf("upgrade command %q, want one for %s", src.howto, wantOpkgPackage)
+	}
 	write("opkg-btproxy", "Package: btproxy\nVersion: 0.8.0-1\n")
 	if r, err := src.fetch(context.Background()); err != nil || r.Version != "0.8.0" {
 		t.Errorf("after opkg update: %+v, %v", r, err)

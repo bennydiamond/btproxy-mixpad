@@ -153,6 +153,7 @@ pins a file install to that file, or with `opkg upgrade btproxy`.
   or `apk del bluez-daemon`. The package manager refuses when that does not fit. opkg asks for the whole package to
   be free even for an upgrade, which replaces the old copy: if `df /overlay` shows that it does fit, add
   `--force-space`.
+- A smaller build without BlueZ support is in the feed as `btproxy-nobluez`, see [Without BlueZ](#without-bluez).
 - The stick's firmware is yours to pick: install it too, such as `rtl8761bu-firmware`.
 - Settings: the LuCI page below, or `/etc/config/btproxy`, then `uci commit btproxy && /etc/init.d/btproxy reload`.
   An option set there locks that field on the settings page, and an empty one leaves the field to the page.
@@ -180,6 +181,36 @@ its access rules do not let it read the key file. Those rules still amount to ro
 restart command and extra flags, which btproxy runs with as root, so grant them only to LuCI users who may be root.
 The key travels the way LuCI's own traffic does, so over plain HTTP unless LuCI uses HTTPS. The status (clients, connections, advertisement rate, scanner, last problem) comes
 from the [status file](#status-file) the service writes to `/var/run/btproxy-status.json`, in RAM.
+
+#### Without BlueZ
+
+`btproxy-nobluez`, in the feed and on the release page, is `btproxy` built without the `bluez` backend: it only
+drives the adapter through the kernel, as the [kernel backend](#backends) does. The binary is about 0.8 MB smaller
+(mipsle: 5.0 MB instead of 5.8 MB). On flash, which is compressed, the saving is about 0.2 MB.
+
+It is not needed to do without BlueZ: `btproxy` does not depend on BlueZ either, and runs the kernel backend unless
+`bluetoothd` runs. Removing BlueZ is what frees most flash, about 3 MB (see Flash above).
+
+It works where the kernel backend works:
+
+- Nothing on the router runs `bluetoothd`. With it running, the proxy does not start, where `btproxy` would use BlueZ.
+  A router that needs BlueZ for something else stays on `btproxy`.
+- The kernel's HCI monitor can be read, as it can on OpenWrt as root. `btproxy` falls back to BlueZ when it cannot;
+  this one has nothing to fall back to.
+- `backend` is empty, `auto` or `kernel`. `bluez` is refused as an unknown backend.
+
+Bonds made under BlueZ are copied from `/var/lib/bluetooth` on the first start, as with `btproxy`.
+
+Install it instead of `btproxy`, or switch with one of these, and back the same way with the names swapped. The
+settings and the LuCI page stay:
+
+```sh
+apk add btproxy-nobluez '!btproxy'                                     # 25.12 and newer
+opkg remove --force-depends btproxy && opkg install btproxy-nobluez    # 24.10 and older
+```
+
+Upgrade it with `apk upgrade btproxy-nobluez` or `opkg upgrade btproxy-nobluez`. The update entity in Home Assistant
+on 24.10 and older gives that command.
 
 To install by hand, copy the binary to `/usr/bin/btproxy`,
 [btproxy.init](contrib/openwrt/btproxy.init) to `/etc/init.d/btproxy` and
@@ -287,8 +318,8 @@ Sizes: arm64 4.4 MiB, armv7 4.6 MiB, amd64 4.7 MiB, mipsle 5.2 MiB, Windows 3.7 
 `-H windowsgui` the Windows binary is a console program that logs like on Linux, with no tray.
 
 `-tags nobluez` leaves out BlueZ and D-Bus and makes `kernel` the default backend: arm64 3.8 MiB, armv7 3.9 MiB,
-amd64 4.1 MiB, mipsle 4.5 MiB. Releases do not include these builds: on an OpenWrt router the saving is only about
-0.2 MB of flash.
+amd64 4.1 MiB, mipsle 4.5 MiB. Releases have these builds only as the OpenWrt package `btproxy-nobluez`
+([Without BlueZ](#without-bluez)): on a router the saving is only about 0.2 MB of flash, as flash is compressed.
 
 `-tags nonoise` leaves out API encryption (about 0.3 MiB less on mipsle, 4.9 MiB); such a build refuses to start when
 given a key:
