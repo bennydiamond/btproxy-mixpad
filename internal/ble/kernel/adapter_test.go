@@ -2,6 +2,7 @@ package kernel
 
 import (
 	"bytes"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -1077,5 +1078,19 @@ func TestBondedReportsLTK(t *testing.T) {
 	}
 	if a.Bonded(testPeer) {
 		t.Error("still bonded after Unpair")
+	}
+}
+
+// A bonds file as encoding/json wrote it before (indented, a list with no keys as null) still loads.
+func TestBondsFileFromEarlierVersions(t *testing.T) {
+	dir := t.TempDir()
+	key := hex.EncodeToString(ltkEvent(testPeer, 1)[1:])
+	old := "{\n\t\"ltks\": [\n\t\t\"" + key + "\"\n\t],\n\t\"irks\": null\n}"
+	if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("bonds-%012x.json", testMAC)), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	a := openTest(t, newFakeKernel(), func(o *Options) { o.BondDir = dir })
+	if !a.Bonded(testPeer) {
+		t.Error("bond from the earlier file not loaded")
 	}
 }

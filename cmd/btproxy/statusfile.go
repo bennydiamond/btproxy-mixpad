@@ -1,10 +1,13 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"time"
+
+	"github.com/yuzi-co/btproxy/internal/jsonx"
 )
 
 // -status-file: the settings page's status, written to a file every few seconds for whatever cannot reach the
@@ -25,6 +28,25 @@ type statusFile struct {
 type statusKV struct {
 	Key   string `json:"key"`
 	Value string `json:"value"`
+}
+
+// json writes the file on one line.
+func (f statusFile) json() []byte {
+	status := make([]string, len(f.Status))
+	for i, kv := range f.Status {
+		status[i] = string(jsonx.Fields("", func(field func(key, raw string)) {
+			field("key", jsonx.Quote(kv.Key))
+			field("value", jsonx.Quote(kv.Value))
+		}))
+	}
+	return jsonx.Fields("", func(field func(key, raw string)) {
+		field("updated", strconv.FormatInt(f.Updated, 10))
+		field("clients", strconv.Itoa(f.Clients))
+		field("connections", strconv.Itoa(f.Connections))
+		field("advert_rate", strconv.FormatFloat(f.AdvertRate, 'f', -1, 64))
+		field("scan_failed", strconv.FormatBool(f.ScanFailed))
+		field("status", "["+strings.Join(status, ",")+"]")
+	})
 }
 
 // startStatusFile writes the status to path until the proxy stops, logging a failure once until it clears.
@@ -58,10 +80,7 @@ func (a *app) saveStatus() error {
 	for _, kv := range (settingsPage{a}).Status() {
 		f.Status = append(f.Status, statusKV{kv.Key, kv.Value})
 	}
-	b, err := json.Marshal(f)
-	if err != nil {
-		return err
-	}
+	b := f.json()
 	a.statusMu.Lock()
 	defer a.statusMu.Unlock()
 	if a.statusPath == "" {

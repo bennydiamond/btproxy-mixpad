@@ -3,12 +3,12 @@ package ui
 import (
 	"encoding/base64"
 	"encoding/hex"
-	"encoding/json"
 	"net"
 	"net/url"
 	"strings"
 	"time"
 
+	"github.com/yuzi-co/btproxy/internal/jsonx"
 	"github.com/yuzi-co/btproxy/internal/logx"
 )
 
@@ -144,7 +144,7 @@ func (s *Server) handle(r *Request) *Response {
 		for _, kv := range s.app.Status() {
 			m[kv.Key] = kv.Value
 		}
-		body, _ := json.Marshal(m) // cannot fail for a map of strings
+		body := jsonx.StringMap(m, "")
 		return &Response{Status: 200, Type: "application/json", Body: body}
 	case r.Path == "/save" && r.Method == "POST":
 		return s.save(r)
