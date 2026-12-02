@@ -153,6 +153,10 @@ pins a file install to that file, or with `opkg upgrade btproxy`.
   or `apk del bluez-daemon`. The package manager refuses when that does not fit. opkg asks for the whole package to
   be free even for an upgrade, which replaces the old copy: if `df /overlay` shows that it does fit, add
   `--force-space`.
+- `btproxy-nobluez`, in the feed and on the release page, is the same without BlueZ support: the `kernel` backend
+  only, about 0.2 MB less flash. It replaces `btproxy`, and the other way round, keeping the settings and the LuCI
+  page: `apk add btproxy-nobluez` or `opkg install btproxy-nobluez`, and the same with `btproxy` to go back. Upgrade
+  it with `apk upgrade btproxy-nobluez` or `opkg upgrade btproxy-nobluez`.
 - The stick's firmware is yours to pick: install it too, such as `rtl8761bu-firmware`.
 - Settings: the LuCI page below, or `/etc/config/btproxy`, then `uci commit btproxy && /etc/init.d/btproxy reload`.
   An option set there locks that field on the settings page, and an empty one leaves the field to the page.
@@ -287,8 +291,8 @@ Sizes: arm64 4.4 MiB, armv7 4.6 MiB, amd64 4.7 MiB, mipsle 5.2 MiB, Windows 3.7 
 `-H windowsgui` the Windows binary is a console program that logs like on Linux, with no tray.
 
 `-tags nobluez` leaves out BlueZ and D-Bus and makes `kernel` the default backend: arm64 3.8 MiB, armv7 3.9 MiB,
-amd64 4.1 MiB, mipsle 4.5 MiB. Releases do not include these builds: on an OpenWrt router the saving is only about
-0.2 MB of flash.
+amd64 4.1 MiB, mipsle 4.5 MiB. Releases have these builds only as the OpenWrt package `btproxy-nobluez`
+([OpenWrt](#openwrt)): on a router the saving is only about 0.2 MB of flash, as flash is compressed.
 
 `-tags nonoise` leaves out API encryption (about 0.3 MiB less on mipsle, 4.9 MiB); such a build refuses to start when
 given a key:

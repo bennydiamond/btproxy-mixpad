@@ -1,7 +1,10 @@
 #!/bin/sh
 # Builds the OpenWrt packages for one architecture: an .ipk for opkg (up to 24.10) and an .apk for apk (25.12 on).
 #
-#   contrib/openwrt/package.sh <version> <amd64|arm64|armv7|mipsle> <binary> <output dir>
+#   contrib/openwrt/package.sh <version> <amd64|arm64|armv7|mipsle> <binary> <output dir> [nobluez]
+#
+# With nobluez the package is btproxy-nobluez, for a binary built with -tags nobluez. It stands in for btproxy, which
+# it replaces, so luci-app-btproxy works with either.
 #
 # The binary is static, so one package covers every OpenWrt target of an instruction set. Packages are therefore
 # marked as architecture independent, and the post-install script checks that the binary runs on this router.
@@ -13,6 +16,28 @@ version=$1
 arch=$2
 binary=$3
 out=$4
+variant=${5:-}
+apkversion=$(echo "$version" | tr - _) # apk's form of a pre-release: 1.0.0_rc1
+# Each package replaces the other. apk takes a versioned "provides" as the name itself, so it never installs both.
+case $variant in
+"")
+	name=btproxy
+	relations='Conflicts: btproxy-nobluez
+Replaces: btproxy-nobluez'
+	set -- --info "replaces:btproxy-nobluez"
+	;;
+nobluez)
+	name=btproxy-nobluez
+	relations='Provides: btproxy
+Conflicts: btproxy
+Replaces: btproxy'
+	set -- --info "provides:btproxy=$apkversion-r1" --info "replaces:btproxy"
+	;;
+*)
+	echo "unknown variant: $variant" >&2
+	exit 2
+	;;
+esac
 here=$(cd "$(dirname "$0")" && pwd)
 
 work=$(mktemp -d)
@@ -92,6 +117,7 @@ SCRIPT
 chmod 0755 "$work/preinst" "$work/postinst" "$work/postupgrade" "$work/prerm"
 
 desc='ESPHome-compatible Bluetooth proxy for Home Assistant'
+[ -z "$variant" ] || desc="$desc, without BlueZ"
 url=https://github.com/yuzi-co/btproxy
 
 # .ipk: a gzipped tar of debian-binary, control.tar.gz and data.tar.gz, as OpenWrt's ipkg-build makes it.
@@ -103,8 +129,9 @@ tar $tarflags -C "$root" -czf "$ipk/data.tar.gz" .
 # that does not fit by this number.
 size=$(wc -c < "$ipk/data.tar.gz")
 cat > "$ipk/control/control" <<CONTROL
-Package: btproxy
+Package: $name
 Version: $version-1
+$relations
 Depends: libc, kmod-bluetooth
 Section: net
 Architecture: all
@@ -117,16 +144,15 @@ printf '%s\n' "$conffiles" > "$ipk/control/conffiles"
 cp "$work/preinst" "$work/postinst" "$work/prerm" "$ipk/control/"
 tar $tarflags -C "$ipk/control" -czf "$ipk/control.tar.gz" .
 echo 2.0 > "$ipk/debian-binary"
-tar $tarflags -C "$ipk" -czf "$out/btproxy-linux-$arch.ipk" ./debian-binary ./data.tar.gz ./control.tar.gz
+tar $tarflags -C "$ipk" -czf "$out/$name-linux-$arch.ipk" ./debian-binary ./data.tar.gz ./control.tar.gz
 
 # .apk: OpenWrt reads the list of settings files from /lib/apk/packages.
 apkroot=$work/apkroot
 cp -a "$root" "$apkroot"
 install -d "$apkroot/lib/apk/packages"
-printf '%s\n' "$conffiles" > "$apkroot/lib/apk/packages/btproxy.conffiles"
-apkversion=$(echo "$version" | tr - _) # apk's form of a pre-release: 1.0.0_rc1
-apk mkpkg \
-	--info "name:btproxy" \
+printf '%s\n' "$conffiles" > "$apkroot/lib/apk/packages/$name.conffiles"
+apk mkpkg "$@" \
+	--info "name:$name" \
 	--info "version:$apkversion-r1" \
 	--info "description:$desc" \
 	--info "arch:noarch" \
@@ -139,4 +165,4 @@ apk mkpkg \
 	--script "post-upgrade:$work/postupgrade" \
 	--script "pre-deinstall:$work/prerm" \
 	--files "$apkroot" \
-	--output "$out/btproxy-linux-$arch.apk"
+	--output "$out/$name-linux-$arch.apk"

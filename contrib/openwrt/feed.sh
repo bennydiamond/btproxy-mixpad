@@ -48,10 +48,13 @@ opkg)
 		mkdir -p "$dir"
 		cp "$package" "$dir/btproxy.ipk"
 		cp "$packages/luci-app-btproxy.ipk" "$dir/"
+		nobluez=$packages/btproxy-nobluez-linux-$arch.ipk
+		[ ! -e "$nobluez" ] || cp "$nobluez" "$dir/btproxy-nobluez.ipk"
 		(
 			cd "$dir"
 			: > Packages
 			ipk_entry btproxy.ipk
+			[ ! -e btproxy-nobluez.ipk ] || ipk_entry btproxy-nobluez.ipk
 			ipk_entry luci-app-btproxy.ipk
 			gzip -9nc Packages > Packages.gz
 		)
@@ -70,6 +73,8 @@ apk)
 		# The index holds no file names: apk asks for <name>-<version>.apk.
 		cp "$package" "$dir/btproxy-$apkversion-r1.apk"
 		cp "$packages/luci-app-btproxy.apk" "$dir/luci-app-btproxy-$apkversion-r1.apk"
+		nobluez=$packages/btproxy-nobluez-linux-$arch.apk
+		[ ! -e "$nobluez" ] || cp "$nobluez" "$dir/btproxy-nobluez-$apkversion-r1.apk"
 		# The packages themselves are unsigned. The signed index holds their hashes, and that is what the router checks.
 		(cd "$dir" && apk mkndx --allow-untrusted --sign-key "$key" -o packages.adb ./*.apk)
 	done

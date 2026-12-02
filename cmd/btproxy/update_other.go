@@ -21,6 +21,9 @@ const (
 	opkgFeeds  = "/etc/opkg/customfeeds.conf"
 )
 
+// opkgPackage is the OpenWrt package this build ships in.
+var opkgPackage = "btproxy"
+
 // platformUpdateSource reads the latest release from the package lists apt or opkg downloaded, which needs no
 // network access of its own: "latest" is what the last apt update or opkg update saw. Other installs (apk on
 // OpenWrt 25.12, dnf, Docker, an archive) have no source.
@@ -50,7 +53,7 @@ func linuxUpdateSource(aptDir, aptSources, opkgList, opkgFeeds string) (updateSr
 				v, err := update.FromList(opkgList)
 				return update.Release{Version: v}, err
 			},
-			howto: "opkg update && opkg upgrade btproxy"}, true
+			howto: "opkg update && opkg upgrade " + opkgPackage}, true
 	}
 	return updateSrc{}, false
 }
