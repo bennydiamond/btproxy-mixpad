@@ -27,10 +27,30 @@ case $version in
 	;;
 esac
 
-# Each runs the package manager in the router, through run(), and returns its status.
-pkg_update() { run "$pkg update"; }
-pkg_install() { run "$install_cmd $*"; } # package files
-pkg_add() { run "$add_cmd $*"; }         # packages by name, from a feed
+# Runs a package manager command in the router, trying it again up to twice if it stalls: a download from OpenWrt's
+# servers now and then hangs without failing, and holds the job until run()'s limit ends it. A command still busy
+# after $pkg_limit seconds is killed, with the package managers and downloaders it started. Only a stall is tried
+# again; a command that fails keeps its status. OpenWrt's busybox has no timeout applet, hence the watchdog.
+pkg_limit=90
+pkg_run() {
+	for attempt in 1 2 3; do
+		run "rm -f /tmp/pkg-stalled
+			( $1 ) & p=\$!
+			( sleep $pkg_limit; touch /tmp/pkg-stalled; kill \$p; killall -q opkg apk wget uclient-fetch ) 2>/dev/null & w=\$!
+			wait \$p; rc=\$?
+			kill \$w 2>/dev/null
+			exit \$rc" && return 0
+		pkg_rc=$?
+		run '[ -e /tmp/pkg-stalled ]' || return $pkg_rc
+		echo "notice ($version): stalled after $pkg_limit s, attempt $attempt: $1" >&3
+	done
+	return $pkg_rc
+}
+
+# Each runs the package manager in the router, through pkg_run(), and returns its status.
+pkg_update() { pkg_run "$pkg update"; }
+pkg_install() { pkg_run "$install_cmd $*"; } # package files
+pkg_add() { pkg_run "$add_cmd $*"; }         # packages by name, from a feed
 pkg_remove() { run "$remove_cmd $*"; }
 pkg_installed() {
 	if [ "$pkg" = opkg ]; then
@@ -112,7 +132,12 @@ diagnose() {
 # The router's own network and firewall services take over eth0 and block the way out: stop them, and give back the
 # address Docker assigned. The loopback comes up too, for a server a test runs inside the router.
 boot_router() {
-	MSYS_NO_PATHCONV=1 docker run -d --rm --name "$name" --privileged --tmpfs /tmp "$@" \
+	# A local copy of what the tests install from OpenWrt's feeds, see openwrt_mirror.sh.
+	mirror=
+	if [ -n "${OPENWRT_MIRROR:-}" ] && [ -e "$OPENWRT_MIRROR/$version/complete" ]; then
+		mirror=$(abspath "$OPENWRT_MIRROR/$version")
+	fi
+	MSYS_NO_PATHCONV=1 docker run -d --rm --name "$name" --privileged --tmpfs /tmp ${mirror:+-v "$mirror:/mirror:ro"} "$@" \
 		"openwrt/rootfs:x86_64-$version" /bin/sh -c 'mount --bind /dev/null /proc/kmsg && exec /sbin/init' >/dev/null
 	for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
 		run 'logread 2>/dev/null | grep -q "init complete"' && break
@@ -130,6 +155,10 @@ boot_router() {
 	case $version in
 	1* | 2[0-3].*) run 'sed -i "s#://downloads.openwrt.org/#://archive.openwrt.org/#" /etc/opkg/distfeeds.conf' ;;
 	esac
+	if [ -n "$mirror" ]; then
+		run 'sed -i "s#^src/gz \([^ ]*\) .*#src/gz \1 file:///mirror/\1#" /etc/opkg/distfeeds.conf'
+		echo "notice ($version): OpenWrt's feeds from the local mirror" >&3
+	fi
 }
 
 # Stops the router, if one was started.
