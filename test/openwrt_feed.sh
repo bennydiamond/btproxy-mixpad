@@ -63,7 +63,7 @@ switch_variants() {
 	pkg_add luci-app-btproxy >/dev/null 2>&1 || fail "installing the LuCI page from the feed"
 	run 'uci set btproxy.main.name=switch-test && uci commit btproxy' || fail "changing a setting"
 
-	said=$(run "$to_nobluez" 2>&1) || fail "switching to btproxy-nobluez: $said"
+	said=$(pkg_run "$to_nobluez" 2>&1) || fail "switching to btproxy-nobluez: $said"
 	pkg_installed btproxy-nobluez || fail "btproxy-nobluez is not installed after switching to it"
 	if pkg_installed btproxy; then fail "btproxy is still installed beside btproxy-nobluez"; fi
 	pkg_installed luci-app-btproxy || fail "switching to btproxy-nobluez removed the LuCI page"
@@ -72,10 +72,10 @@ switch_variants() {
 	run '/etc/init.d/btproxy enabled' || fail "the service is not enabled after switching to btproxy-nobluez"
 
 	pkg_update >/dev/null 2>&1 || true
-	said=$(run "$pkg upgrade btproxy-nobluez luci-app-btproxy 2>&1") || fail "upgrading with btproxy-nobluez installed: $said"
+	said=$(pkg_run "$pkg upgrade btproxy-nobluez luci-app-btproxy" 2>&1) || fail "upgrading with btproxy-nobluez installed: $said"
 	pkg_installed btproxy-nobluez || fail "an upgrade swapped btproxy-nobluez back"
 
-	said=$(run "$to_bluez" 2>&1) || fail "switching back to btproxy: $said"
+	said=$(pkg_run "$to_bluez" 2>&1) || fail "switching back to btproxy: $said"
 	pkg_installed btproxy || fail "btproxy is not installed after switching back"
 	if pkg_installed btproxy-nobluez; then fail "btproxy-nobluez is still installed beside btproxy"; fi
 	pkg_installed luci-app-btproxy || fail "switching back to btproxy removed the LuCI page"
@@ -106,7 +106,7 @@ if [ "$pkg" = opkg ]; then
 	run "opkg list | grep -q '^btproxy-nobluez - $newversion-1'" || fail "the feed does not offer btproxy-nobluez"
 
 	said=$(pkg_install /pkg/old/btproxy-linux-amd64.ipk 2>&1) || fail "installing the older package from a file: $said"
-	run 'opkg upgrade btproxy' >/dev/null 2>&1 || fail "upgrading from the feed"
+	pkg_run 'opkg upgrade btproxy' >/dev/null 2>&1 || fail "upgrading from the feed"
 	run "opkg list-installed | grep -q '^btproxy - $newversion-1'" || fail "the upgrade did not reach the new version"
 	run 'opkg install --noaction luci-app-btproxy 2>&1 | grep -q "Installing luci-app-btproxy"' || fail "cannot install the LuCI page from the feed"
 	switch_variants
@@ -136,7 +136,7 @@ else
 
 	# A file install pins that file in /etc/apk/world, so moving onto the feed takes both of these commands.
 	pkg_install /pkg/old/btproxy-linux-amd64.apk >/dev/null 2>&1 || fail "installing the older package from a file"
-	run 'apk add btproxy && apk upgrade btproxy' >/dev/null 2>&1 || fail "moving onto the feed"
+	pkg_run 'apk add btproxy && apk upgrade btproxy' >/dev/null 2>&1 || fail "moving onto the feed"
 	run "apk list -I | grep -q '^btproxy-$apkversion-r1'" || fail "the upgrade did not reach the new version"
 	run 'apk add --simulate luci-app-btproxy 2>&1 | grep -q "Installing luci-app-btproxy"' || fail "cannot install the LuCI page from the feed"
 	switch_variants

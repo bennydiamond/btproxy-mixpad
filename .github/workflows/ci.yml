@@ -38,8 +38,6 @@ jobs:
           GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -tags nonoise -o /dev/null ./cmd/btproxy
           GOOS=linux GOARCH=mipsle GOMIPS=softfloat go build -tags nobluez -o /dev/null ./cmd/btproxy
           GOOS=windows GOARCH=amd64 go build -ldflags=-H=windowsgui -o /dev/null ./cmd/btproxy
-      - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
   windows:
     runs-on: windows-latest
@@ -53,8 +51,6 @@ jobs:
           go-version-file: go.mod
       - run: go vet ./...
       - run: go test ./...
-      - name: govulncheck
-        run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
   e2e:
     runs-on: ubuntu-latest
@@ -91,6 +87,8 @@ jobs:
   openwrt:
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      OPENWRT_MIRROR: ${{ github.workspace }}/work/mirror # see test/openwrt_mirror.sh
     strategy:
       fail-fast: false
       matrix:
@@ -113,6 +111,21 @@ jobs:
             amd64-nobluez=work/amd64-nobluez-new
       - name: Check the LuCI view's syntax
         run: node -e "new Function(require('fs').readFileSync('contrib/openwrt/luci/htdocs/luci-static/resources/view/btproxy.js', 'utf8'))"
+      # A release past its end of life is served from archive.openwrt.org, whose downloads stall now and then. What
+      # the tests install from it is kept here, and saved as soon as it is complete, whatever the tests do after.
+      - id: mirror
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: work/mirror
+          key: openwrt-mirror-${{ matrix.version }}-${{ hashFiles('test/openwrt_mirror.sh') }}
+      - name: Mirror OpenWrt's packages
+        if: steps.mirror.outputs.cache-hit != 'true'
+        run: test/openwrt_mirror.sh "${{ matrix.version }}" work/mirror
+      - if: steps.mirror.outputs.cache-hit != 'true' && hashFiles(format('work/mirror/{0}/complete', matrix.version)) != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: work/mirror
+          key: ${{ steps.mirror.outputs.cache-primary-key }}
       - run: test/openwrt_package.sh "${{ matrix.version }}" work/new work/old
       - run: test/openwrt_feed.sh "${{ matrix.version }}" work/old work/new 0.0.2
       - name: Upgrade from a release that depends on BlueZ

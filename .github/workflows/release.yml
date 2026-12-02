@@ -22,6 +22,12 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./...
+      # Not on every pull request (see vulncheck.yml), so here: no release with a known vulnerability.
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          "$(go env GOPATH)/bin/govulncheck" ./...
+          GOOS=windows "$(go env GOPATH)/bin/govulncheck" ./...
       - name: Build
         run: |
           flags="-s -w -X main.version=${GITHUB_REF_NAME#v}"
