@@ -30,7 +30,7 @@ backend passes an end-to-end test with `aioesphomeapi`.
 - Linux: raw advertisements from the HCI monitor, [several adapters](#several-adapters) as separate devices or
   pooled into one, connections kept off the router's [Wi-Fi channel](#wi-fi-next-to-the-adapter), recovery from
   hangs and adapter loss.
-- Windows: tray icon, Start with Windows, log file, [service](#windows-service) updated from the tray
+- Windows: installs itself, tray icon, Start with Windows, log file, [service](#windows-service) updated from the tray
   ([Windows](#windows)).
 - Packages: a signed OpenWrt feed with a LuCI page ([OpenWrt](#openwrt)), deb and rpm packages with signed apt and
   dnf repositories ([Debian, Ubuntu and Fedora](#debian-ubuntu-and-fedora)), and a [container image](#docker).
@@ -383,6 +383,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-tray` | on when there is no console | Windows tray icon |
 | `-log-file` | | also log to this file (Windows) |
 | `-service`, `-service-user` | | `install`, `update` or `uninstall` the Windows service, see [Windows service](#windows-service) |
+| `-setup` | | `install` or `uninstall` btproxy for this user, see [Installing](#installing) |
 
 ### Backends
 
@@ -524,9 +525,11 @@ scrape_configs:
 Windows 11 (tested) and Windows 10 2004+ (untested), pure Go over WinRT. Uses the default adapter, which must support LE and the central
 role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`, `-usb-reset` and `-raw-adverts` have no effect.
 
-- Tray menu: status, Start with Windows, Run as a service, Settings..., Open log, Quit. Quit, logoff and shutdown
+- Tray menu: status, Install... ([Installing](#installing)), Start with Windows, Run as a service, Settings..., Open log,
+  Quit. Quit, logoff and shutdown
   withdraw mDNS.
-- To update, quit the tray, replace `btproxy.exe` and start it again. With the service installed, the tray menu then
+- To update one that is not installed, quit the tray, replace `btproxy.exe` and start it again. With the service
+  installed, the tray menu then
   offers **Update service to** the new version.
 - Start with Windows writes `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\btproxy` without flags, so
   settings go in the settings file.
@@ -562,6 +565,27 @@ Differences from the Linux backends:
   fail at once.
 - Other programs' watchers keep the radio scanning during the scan pause. A stopped watcher is restarted
   (checked every 10 s, retried every 5 s).
+
+### Installing
+
+The first time `btproxy.exe` is started from Explorer, it asks whether to install itself. No administrator rights
+are needed:
+
+- **Yes** copies it to `%LOCALAPPDATA%\Programs\btproxy`, adds it to the Start menu and to Installed apps, turns on
+  Start with Windows and starts the copy. The downloaded file can go.
+- **No** runs it from where it is, and writes an empty settings file so as not to ask again. **Install...** in the
+  tray menu does it later.
+
+It does not ask with any flag, without a tray, or when there is a settings file or Start with Windows is on: a
+btproxy set up before an update keeps starting as it did.
+
+- To update, start the new `btproxy.exe`: it asks, closes the installed one, replaces it and starts it again. An
+  older or the same version starts the installed copy instead.
+- To uninstall, use Installed apps. It removes the program, its shortcut, Start with Windows, and after asking for
+  administrator rights the [service](#windows-service), if that is installed. Settings and logs stay.
+- `btproxy.exe -setup install` and `-setup uninstall` do the same from a prompt. Install there does not start it.
+
+The service is separate: it runs its own copy from `%ProgramFiles%\btproxy`, which only administrators may change.
 
 ### Windows service
 

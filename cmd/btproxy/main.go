@@ -79,6 +79,7 @@ func main() {
 	if err != nil {
 		fatal(a.log, "settings file", "path", a.configPath, "err", err)
 	}
+	setupMain(a)
 	if serviceMain(a) {
 		return
 	}
