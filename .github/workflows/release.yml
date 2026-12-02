@@ -40,6 +40,7 @@ jobs:
           GOOS=linux GOARCH=arm64 build linux-arm64 btproxy
           GOOS=linux GOARCH=arm GOARM=7 build linux-armv7 btproxy
           GOOS=linux GOARCH=mipsle GOMIPS=softfloat build linux-mipsle btproxy
+          go run ./internal/winres/gen "${GITHUB_REF_NAME#v}" cmd/btproxy
           GOOS=windows GOARCH=amd64 build windows-amd64 btproxy.exe "-H windowsgui"
           # For btproxy-nobluez, which is only an OpenWrt package: outside pkg/linux-*, which become archives.
           GOOS=linux GOARCH=amd64 build nobluez-amd64 btproxy "" nobluez
