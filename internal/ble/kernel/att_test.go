@@ -664,8 +664,11 @@ func TestPeerRequestsAnswered(t *testing.T) {
 	if b := <-sent; b[0] != opMTURsp {
 		t.Errorf("answer to an MTU request: % x", b)
 	}
-	if c.MTU() != 100 {
-		t.Errorf("MTU %d after the peer's exchange", c.MTU())
+	// The client takes the new MTU once its response is out, so just after the test sees the response.
+	for deadline := time.Now().Add(5 * time.Second); c.MTU() != 100; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("MTU %d after the peer's exchange", c.MTU())
+		}
 	}
 	p.push([]byte{opReadReq, 1, 0})
 	if b := <-sent; b[0] != opError || b[1] != opReadReq || b[4] != attErrNotSupported {
