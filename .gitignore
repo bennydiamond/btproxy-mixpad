@@ -1,3 +1,5 @@
 /dist/
 /.venv/
 __pycache__/
+# btproxy.exe's version resource, made for a release by internal/winres/gen
+*.syso
