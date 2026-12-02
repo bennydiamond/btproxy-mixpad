@@ -257,7 +257,7 @@ func setupMain(a *app) {
 		if err == nil && wasRunning {
 			err = startExe(s.exe())
 		}
-		setupDone("Installed btproxy "+version+" in "+s.dir+".", err)
+		setupDone("btproxy "+version+" is installed in "+s.dir+".", err)
 	case "uninstall":
 		uninstall(s)
 	default:
@@ -279,9 +279,9 @@ func setupMain(a *app) {
 	}
 	switch decideStart(facts) {
 	case startAsk:
-		switch ask("Install btproxy?\n\nCopies it to your Programs folder, adds it to the Start menu and Installed " +
-			"apps, and starts it with Windows. No administrator rights are needed.\n\nNo runs it from here; Install... " +
-			"in its tray menu does it later.") {
+		switch ask("Install btproxy?\n\nThis copies btproxy to your Programs folder and starts it when you sign in. You don't " +
+			"need administrator rights.\n\nIf you choose No, btproxy runs without installing. You can install it later " +
+			"from the tray icon.") {
 		case idYes:
 		case idNo:
 			if err := saveConfig(a.configPath, map[string]string{}); err != nil { // so that it is not asked again
@@ -292,8 +292,7 @@ func setupMain(a *app) {
 			return
 		}
 	case startUpdate:
-		if ask("Update btproxy from "+facts.installed+" to "+version+"?\n\nThe installed btproxy is closed, "+
-			"replaced and started again.") != idYes {
+		if ask("Update btproxy from "+facts.installed+" to "+version+"?\n\nbtproxy will restart and Home Assistant will reconnect.") != idYes {
 			if len(running(s.exe())) > 0 {
 				os.Exit(0)
 			}
@@ -309,7 +308,7 @@ func setupMain(a *app) {
 	}
 	if err != nil {
 		a.log.Error("install", "err", err)
-		messageBox("Install btproxy: "+err.Error(), true)
+		messageBox("Could not install btproxy.\n\n"+err.Error(), true)
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -319,7 +318,7 @@ func setupMain(a *app) {
 func startInstalledCopy(a *app, s setup) {
 	if err := startExe(s.exe()); err != nil {
 		a.log.Error("start the installed btproxy", "err", err)
-		messageBox("Start "+s.exe()+": "+err.Error(), true)
+		messageBox("Could not start "+s.exe()+".\n\n"+err.Error(), true)
 		os.Exit(1)
 	}
 	os.Exit(0)
@@ -356,8 +355,8 @@ func (s setup) upgrade(from string) (wasRunning bool, err error) {
 
 // installFromTray is the tray menu's Install...: the installed copy takes over from this btproxy.
 func installFromTray(a *app) {
-	if !askYesNo("Install btproxy?\n\nCopies it to your Programs folder, adds it to the Start menu and Installed apps, " +
-		"and starts it with Windows. The installed copy then takes over.") {
+	if !askYesNo("Install btproxy?\n\nThis copies btproxy to your Programs folder and starts it when you sign in. " +
+		"btproxy will restart.") {
 		return
 	}
 	s := userSetup()
@@ -370,7 +369,7 @@ func installFromTray(a *app) {
 	}
 	if err != nil {
 		a.log.Error("install", "err", err)
-		messageBox("Install btproxy: "+err.Error(), true)
+		messageBox("Could not install btproxy.\n\n"+err.Error(), true)
 		return
 	}
 	a.stop("the installed copy takes over", false)
@@ -385,11 +384,11 @@ func uninstall(s setup) {
 	if !s.registered() {
 		setupDone("", errors.New("btproxy is not installed"))
 	}
-	question := "Uninstall btproxy?\n\nSettings and logs stay."
+	question := "Uninstall btproxy?\n\nYour settings and logs will stay on this PC."
 	service := serviceInstalled()
 	if service {
-		question = "Uninstall btproxy and its Windows service?\n\nWindows asks for administrator rights to remove the " +
-			"service. Settings and logs stay."
+		question = "Uninstall btproxy and its Windows service?\n\nWindows will ask for administrator rights. Your settings and " +
+			"logs will stay on this PC."
 	}
 	if !askYesNo(question) {
 		os.Exit(0)
@@ -398,14 +397,14 @@ func uninstall(s setup) {
 		if err := runElevated([]string{"-service", "uninstall"}); errors.Is(err, errCancelled) {
 			os.Exit(0)
 		} else if err != nil {
-			setupDone("", fmt.Errorf("removing the service: %w", err))
+			setupDone("", fmt.Errorf("could not remove the Windows service: %w", err))
 		}
 	}
 	_, err := closeRunning(s.exe())
 	if err == nil {
 		err = s.removeRunning()
 	}
-	setupDone("Uninstalled btproxy. Its settings and log stay in "+dataDir()+".", err)
+	setupDone("btproxy is uninstalled. Your settings and logs are still in "+dataDir()+".", err)
 }
 
 // removeRunning is remove for the copy that runs this: a running executable cannot be deleted, but it can be
@@ -486,7 +485,7 @@ var (
 	clsidShellLink            = windows.GUID{Data1: 0x00021401, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
 	iidShellLinkW             = windows.GUID{Data1: 0x000214f9, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
 	iidPersistFile            = windows.GUID{Data1: 0x0000010b, Data4: [8]byte{0xc0, 0, 0, 0, 0, 0, 0, 0x46}}
-	errInstalledRunning       = errors.New("the installed btproxy is still running: quit it and try again")
+	errInstalledRunning       = errors.New("btproxy is still running. Close it and try again.")
 )
 
 // closeTimeout is how long closeRunning waits for a copy to show its tray window, and then to exit.

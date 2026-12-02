@@ -568,30 +568,30 @@ Differences from the Linux backends:
 
 ### Installing
 
-The first time `btproxy.exe` is started from Explorer, it asks whether to install itself. No administrator rights
-are needed:
+Start `btproxy.exe` from Explorer and it asks whether to install. You don't need administrator rights.
 
-- **Yes** copies it to `%LOCALAPPDATA%\Programs\btproxy`, adds it to the Start menu and to Installed apps, turns on
-  Start with Windows and starts the copy. The downloaded file can go.
-- **No** runs it from where it is, and writes an empty settings file so as not to ask again. **Install...** in the
-  tray menu does it later.
+- Yes copies it to `%LOCALAPPDATA%\Programs\btproxy`, adds it to the Start menu and Installed apps, turns on
+  Start with Windows and starts the copy. You can delete the download.
+- No runs it from where it is. It won't ask again, because it saves an empty settings file. To install later, choose
+  Install... from the tray icon.
 
-It does not ask with any flag, without a tray, or when there is a settings file or Start with Windows is on. With no
-answer within a minute it runs as if it had not asked, since a shortcut or a task may have started it at logon.
+It asks only on a first start, with no flags, no settings file and Start with Windows off. If nobody answers within a
+minute, btproxy runs without installing, so a shortcut or task that starts it at logon never waits for long.
 
-- To update, start the new `btproxy.exe`: it asks, closes the installed one, replaces it and starts it again. An
-  older or the same version, or No, starts the installed copy instead. One that runs without a tray has to be quit
-  by hand first.
-- Windows Firewall asks again for the installed copy, as its rules are per file. Allowing it takes administrator
-  rights.
-- To uninstall, use Installed apps. It removes the program, its shortcut, Start with Windows, and after asking for
-  administrator rights the [service](#windows-service), if that is installed, for every user of the PC. Settings and
-  logs stay; the service's
-  settings replace the tray's, as when it is unticked.
-- `btproxy.exe -setup install` and `-setup uninstall` do the same from a prompt. Install there starts the copy only if
-  one was running.
+To update, start the new `btproxy.exe` and answer Yes. It closes the installed btproxy, replaces it and starts
+it again. If you answer No, or the version isn't newer, the installed btproxy starts instead. A btproxy without a tray
+icon has to be closed by hand first.
 
-The service is separate: it runs its own copy from `%ProgramFiles%\btproxy`, which only administrators may change.
+Windows Firewall keeps a rule per file, so it asks again for the installed copy. Allowing it takes administrator rights.
+
+To uninstall, use Installed apps. If the [service](#windows-service) is installed, Windows asks for administrator
+rights and the service goes too, for every user of the PC. Settings and logs stay. The service's settings replace the
+tray's, as they do when you untick Run as a service.
+
+`btproxy.exe -setup install` and `-setup uninstall` do the same from a prompt. Installing from a
+prompt restarts btproxy only if it was running.
+
+The service runs its own copy from `%ProgramFiles%\btproxy`, which only administrators can change.
 
 ### Windows service
 
