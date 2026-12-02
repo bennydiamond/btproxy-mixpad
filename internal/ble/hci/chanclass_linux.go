@@ -73,7 +73,7 @@ func SetChannelClassification(index uint16, m ble.ChannelMap) error {
 // cmdCompleteFilter is struct hci_ufilter for the Command Complete event of op, and Command Status, by which a
 // controller may also refuse a command it does not know.
 func cmdCompleteFilter(op uint16) []byte {
-	b := make([]byte, 14)
+	b := make([]byte, hciFilterLen)
 	binary.NativeEndian.PutUint32(b[0:], 1<<hciEventPkt)
 	binary.NativeEndian.PutUint32(b[4:], 1<<evCmdComplete|1<<evCmdStatus)
 	binary.LittleEndian.PutUint16(b[12:], op)

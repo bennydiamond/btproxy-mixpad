@@ -33,7 +33,7 @@ func TestHCIConnUpdate(t *testing.T) {
 		t.Error("completion for another handle accepted")
 	}
 	f := hciFilter()
-	if len(f) != 14 || binary.LittleEndian.Uint16(f[12:]) != opLEConnUpdate {
+	if len(f) != 16 || binary.LittleEndian.Uint16(f[12:]) != opLEConnUpdate {
 		t.Errorf("filter % x", f)
 	}
 }

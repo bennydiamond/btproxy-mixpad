@@ -25,7 +25,8 @@ import (
 const (
 	hciCommandPkt        = 0x01
 	hciEventPkt          = 0x04
-	hciFilterOpt         = 2 // HCI_FILTER, at level SOL_HCI
+	hciFilterOpt         = 2  // HCI_FILTER, at level SOL_HCI
+	hciFilterLen         = 16 // struct hci_ufilter with its padding; Linux 6.12 refuses a shorter one, 6.6 took it
 	evCmdStatus          = 0x0f
 	evLEMeta             = 0x3e
 	leConnUpdateComplete = 0x03   // LE Meta subevent
@@ -132,7 +133,7 @@ func connHandle(fd int, addr uint64) (uint16, error) {
 // hciFilter is struct hci_ufilter: HCI events only, Command Status and LE Meta, Command Status for LE
 // Connection Update only.
 func hciFilter() []byte {
-	b := make([]byte, 14)
+	b := make([]byte, hciFilterLen)
 	binary.NativeEndian.PutUint32(b[0:], 1<<hciEventPkt)
 	binary.NativeEndian.PutUint32(b[4:], 1<<evCmdStatus)
 	binary.NativeEndian.PutUint32(b[8:], 1<<(evLEMeta-32))
