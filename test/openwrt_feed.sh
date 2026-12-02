@@ -74,10 +74,16 @@ switch_variants() {
 	said=$(run "$pkg upgrade btproxy-nobluez luci-app-btproxy 2>&1") || fail "upgrading with btproxy-nobluez installed: $said"
 	pkg_installed btproxy-nobluez || fail "an upgrade swapped btproxy-nobluez back"
 
-	# apk still has btproxy in its world, which btproxy-nobluez stood in for: removing that brings btproxy back.
-	if [ "$pkg" = opkg ]; then back="opkg install btproxy"; else back="apk del btproxy-nobluez"; fi
+	# Back the way the README says: the LuCI page depends on btproxy, so opkg has to be told to remove its provider.
+	if [ "$pkg" = opkg ]; then
+		back="opkg remove --force-depends btproxy-nobluez && opkg install btproxy"
+		state="opkg list-installed | grep btproxy"
+	else
+		back="apk del btproxy-nobluez && apk add btproxy"
+		state="cat /etc/apk/world; apk list -I | grep btproxy"
+	fi
 	said=$(run "$back" 2>&1) || fail "switching back to btproxy: $said"
-	btproxy_installed || fail "btproxy is not installed after switching back"
+	btproxy_installed || fail "btproxy is not installed after switching back: $said; now: $(run "$state" 2>&1)"
 	if pkg_installed btproxy-nobluez; then fail "btproxy-nobluez is still installed beside btproxy"; fi
 	pkg_installed luci-app-btproxy || fail "switching back to btproxy removed the LuCI page"
 	run '/usr/bin/btproxy -h 2>&1 | grep -q "default \"auto\""' || fail "the binary is not the one with BlueZ"

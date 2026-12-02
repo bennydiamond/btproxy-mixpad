@@ -18,19 +18,20 @@ binary=$3
 out=$4
 variant=${5:-}
 apkversion=$(echo "$version" | tr - _) # apk's form of a pre-release: 1.0.0_rc1
-# Each package replaces the other. apk takes a versioned "provides" as the name itself, so it never installs both.
+# btproxy-nobluez stands in for btproxy and replaces it. apk takes a versioned "provides" as the name itself, so it
+# never installs both. btproxy says nothing of btproxy-nobluez: with that, opkg could not resolve btproxy at all.
 case $variant in
 "")
 	name=btproxy
-	relations='Conflicts: btproxy-nobluez
-Replaces: btproxy-nobluez'
-	set -- --info "replaces:btproxy-nobluez"
+	relations=
+	set --
 	;;
 nobluez)
 	name=btproxy-nobluez
 	relations='Provides: btproxy
 Conflicts: btproxy
-Replaces: btproxy'
+Replaces: btproxy
+'
 	set -- --info "provides:btproxy=$apkversion-r1" --info "replaces:btproxy"
 	;;
 *)
@@ -131,8 +132,7 @@ size=$(wc -c < "$ipk/data.tar.gz")
 cat > "$ipk/control/control" <<CONTROL
 Package: $name
 Version: $version-1
-$relations
-Depends: libc, kmod-bluetooth
+${relations}Depends: libc, kmod-bluetooth
 Section: net
 Architecture: all
 Installed-Size: $size
