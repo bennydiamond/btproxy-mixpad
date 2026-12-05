@@ -280,7 +280,9 @@ rule, or TCP 6053 and UDP 5353), tick Start with Windows in the tray, and config
 
 The image is for Linux hosts on amd64, arm64 and armv7. It has been tried on a Raspberry Pi 3's built-in adapter,
 with the command below and the kernel backend, the host's bond folder mounted in place of the volume. It connected to
-two devices, one of them bonded. Not tried yet: BlueZ from a container, pairing a new device, and adapter recovery.
+two devices, one of them bonded. A user reports BlueZ from a container working on Ubuntu 26.04 with a passive sensor,
+including two containers on one adapter ([#110](https://github.com/yuzi-co/btproxy/issues/110)). Not tried yet:
+pairing a new device, and adapter recovery.
 
 ```sh
 docker run -d --name btproxy --restart unless-stopped --network host \
@@ -303,6 +305,22 @@ Or use [contrib/docker/compose.yaml](contrib/docker/compose.yaml). Flags go afte
   failed until the host's `bluetoothd` is restarted.
 - On BlueZ, passive scanning and `ConnectDevice` depend on the host's `bluetoothd --experimental`, as in
   [Scanning](#scanning).
+- On Ubuntu, Docker's `docker-default` AppArmor profile blocks the system bus, so BlueZ fails with
+  `An AppArmor policy prevents this sender ... member="Hello"`. A copy of `docker-default` with these rules added
+  fixes it, as reported in [#110](https://github.com/yuzi-co/btproxy/issues/110). Docker does not keep that profile
+  on disk: write it out from Docker's template under a new name, put it in `/etc/apparmor.d/` so that it loads at
+  boot, load it now with `apparmor_parser -r`, and pass `--security-opt apparmor=<new name>` (in Compose, add
+  `apparmor=<new name>` to `security_opt`). The rules assume that `bluetoothd` and the bus daemon run unconfined, as
+  they do on a stock Ubuntu:
+
+  ```
+  dbus send bus=system path=/org/freedesktop/DBus interface=org.freedesktop.DBus
+       member={Hello,AddMatch,RemoveMatch,GetNameOwner,NameHasOwner} peer=(name=org.freedesktop.DBus),
+  dbus send bus=system peer=(name=org.bluez),
+  dbus receive bus=system peer=(label=unconfined),
+  ```
+
+  The kernel backend does not use D-Bus and needs no change.
 - For encryption, mount the key file read-only and pass `-encryption-key-file`. For the settings page, pass
   `-ui`, `-ui-password-file` and a `-config` file in a mounted directory.
 
