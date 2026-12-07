@@ -5,6 +5,7 @@ package kernel
 import (
 	"bytes"
 	"errors"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -150,6 +151,37 @@ func TestMgmtStatusWithoutAddress(t *testing.T) {
 	complete(t, peer, opPairDevice, 0x0d, nil)
 	if err := <-ch; !isStatus(err, 0x0d) {
 		t.Errorf("got %v", err)
+	}
+}
+
+// zeroWrite is a management socket of Linux before 4.6 for a command it does not know: the write sends nothing and
+// returns 0, which Go reports as unexpected EOF.
+type zeroWrite struct{ *os.File }
+
+func (zeroWrite) Write([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+// The kernel still answers such a command with Command Status (Unknown Command), so that the caller can fall back.
+func TestMgmtUnknownCommandOnOldKernel(t *testing.T) {
+	m, peer := mgmtPeer(t)
+	m.f = zeroWrite{m.f.(*os.File)}
+	ch := make(chan error, 1)
+	go func() {
+		_, err := m.Command(opAddAdvMonitor, nil, 5*time.Second)
+		ch <- err
+	}()
+	time.Sleep(30 * time.Millisecond)
+	status(t, peer, opAddAdvMonitor, mgmtStatusUnknownCommand)
+	if err := <-ch; !isStatus(err, mgmtStatusUnknownCommand) {
+		t.Errorf("got %v", err)
+	}
+}
+
+// status sends Command Status for a command.
+func status(t *testing.T, peer *os.File, op uint16, st byte) {
+	t.Helper()
+	pkt := []byte{evCmdStatus, 0, 0, 0, 3, 0, byte(op), byte(op >> 8), st}
+	if _, err := peer.Write(pkt); err != nil {
+		t.Fatal(err)
 	}
 }
 
