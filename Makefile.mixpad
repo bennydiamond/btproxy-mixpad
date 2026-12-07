@@ -1,0 +1,35 @@
+# How OpenMixPad builds and tests this fork (see MIXPAD.md). OpenMixPad's build calls it inside its own container,
+# which provides Go and no network: everything here works from the vendored modules.
+#
+#   make -f Makefile.mixpad build OUT=/path/to/btproxy
+#   make -f Makefile.mixpad test
+
+# The upstream release the mixpad branch is based on; raise it when merging a newer one.
+UPSTREAM_VERSION := 0.10.0
+COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null)
+DIRTY := $(shell git diff --quiet HEAD -- 2>/dev/null || echo .dirty)
+VERSION ?= $(UPSTREAM_VERSION)-mixpad$(if $(COMMIT),+$(COMMIT)$(DIRTY))
+
+OUT ?= dist/btproxy
+GOARCH ?= arm64
+
+GO_ENV := GOFLAGS="-mod=vendor -buildvcs=false" GOPROXY=off GOSUMDB=off
+
+build:
+	mkdir -p $(dir $(OUT))
+	$(GO_ENV) CGO_ENABLED=0 GOOS=linux GOARCH=$(GOARCH) \
+		go build -trimpath -ldflags "-s -w -X main.version=$(VERSION)" -o $(OUT) ./cmd/btproxy
+
+# Upstream's checks from CONTRIBUTING.md that run without cgo, a radio or Windows.
+test:
+	@unformatted="$$(gofmt -l cmd internal)"; \
+	if [ -n "$$unformatted" ]; then echo "not gofmt-formatted:"; echo "$$unformatted"; exit 1; fi
+	$(GO_ENV) go vet ./...
+	$(GO_ENV) go test ./...
+	$(GO_ENV) go test -tags nobluez ./cmd/btproxy ./internal/ble/kernel
+	$(GO_ENV) go test -tags nonoise ./cmd/btproxy ./internal/api
+
+version:
+	@echo $(VERSION)
+
+.PHONY: build test version

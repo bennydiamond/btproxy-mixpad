@@ -19,8 +19,12 @@ Upstream releases reach `mixpad` through `master`. A change useful upstream gets
 
 ## Building
 
-The modules are vendored; the build needs no network:
+`Makefile.mixpad` is how OpenMixPad builds and tests this fork; OpenMixPad's own build calls it inside its
+container. The modules are vendored, so neither target needs a network:
 
 ```sh
-CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -mod=vendor -trimpath -ldflags "-s -w" ./cmd/btproxy
+make -f Makefile.mixpad build OUT=dist/btproxy   # linux/arm64, static, version 0.10.0-mixpad+<commit>
+make -f Makefile.mixpad test                     # gofmt, go vet and upstream's tests that need no cgo or radio
 ```
+
+When merging a newer upstream release, raise `UPSTREAM_VERSION` in `Makefile.mixpad`.
