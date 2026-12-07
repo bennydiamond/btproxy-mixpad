@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -123,7 +124,7 @@ type mgmtWaiter struct {
 // name one, whose replies start with the same address. Otherwise the oldest command takes the reply, so a late
 // reply to a command without a device, which has given up, can still answer the next one with that opcode.
 type mgmtSocket struct {
-	f       *os.File
+	f       io.ReadWriteCloser
 	index   uint16
 	onEvent func(uint16, []byte)
 
@@ -166,6 +167,11 @@ func (m *mgmtSocket) Command(op uint16, param []byte, timeout time.Duration) ([]
 	m.mu.Lock()
 	m.waiters[op] = append(m.waiters[op], mgmtWaiter{ch: ch, addr: deviceOf(op, param)})
 	_, err := m.f.Write(b)
+	if errors.Is(err, io.ErrUnexpectedEOF) {
+		// Linux before 4.6 returns 0 from sendmsg for a command it does not know, which Go reports as unexpected
+		// EOF, and then sends its Command Status (Unknown Command) as usual: wait for that reply.
+		err = nil
+	}
 	if err != nil {
 		q := m.waiters[op]
 		m.waiters[op] = q[:len(q)-1]
