@@ -51,6 +51,10 @@ func (linuxSystem) setChannels(index uint16, m ble.ChannelMap) error {
 	return hci.SetChannelClassification(index, m)
 }
 
+func (linuxSystem) applyHCIScan(index uint16, enable, active bool, interval, window time.Duration) error {
+	return hci.ApplyScan(index, enable, active, interval, window)
+}
+
 func (linuxSystem) stackRunning() bool {
 	running, _ := StackRunning()
 	return running

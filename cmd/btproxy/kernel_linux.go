@@ -9,6 +9,8 @@ import (
 func init() {
 	backends["kernel"] = func(name string, log *logx.Logger) (ble.Adapter, error) {
 		return kernel.Open(name, kernel.Options{BondDir: bondDir, AvoidChannels: avoidChannels,
+			HCIScan: scanInterval > 0 || scanWindow > 0, ScanInterval: scanInterval,
+			ScanWindow: scanWindow, ConnScanWindow: connScanWindow, PinScanMode: pinScanMode,
 			WatchdogOptions: ble.WatchdogOptions{StallTimeout: stallTimeout, USBReset: usbReset},
 			ConnectOptions: ble.ConnectOptions{PauseOnConnect: scanPause, ConnectRetries: connectRetries,
 				ConnectRetryDelay: connectRetryDelay},

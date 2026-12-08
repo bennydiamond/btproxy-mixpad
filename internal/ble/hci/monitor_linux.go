@@ -23,9 +23,10 @@ const (
 // Monitor is a read-only HCI monitor socket. It coexists with bluetoothd, which keeps driving the controller,
 // and needs CAP_NET_RAW.
 type Monitor struct {
-	fd     int
-	index  uint16
-	closed atomic.Bool
+	fd        int
+	index     uint16
+	closed    atomic.Bool
+	OnCommand func(op uint16, params []byte)
 }
 
 // Open opens the monitor channel for the controller with the given index (hci0 is 0).
@@ -75,9 +76,16 @@ func (m *Monitor) Run(emit func(ble.Advert), active func() bool) error {
 			continue
 		}
 		op, idx := binary.LittleEndian.Uint16(buf), binary.LittleEndian.Uint16(buf[2:])
-		if op == monEventPk && idx == m.index {
+		switch {
+		case op == monEventPk && idx == m.index:
 			d.event(buf[monHdrLen:n], now)
-		} else {
+		case op == monCommandPk && idx == m.index && m.OnCommand != nil:
+			if pkt := buf[monHdrLen:n]; len(pkt) >= 3 {
+				cmdOp := binary.LittleEndian.Uint16(pkt)
+				m.OnCommand(cmdOp, pkt[3:])
+			}
+			d.expire(now)
+		default:
 			d.expire(now)
 		}
 	}
@@ -86,3 +94,6 @@ func (m *Monitor) Run(emit func(ble.Advert), active func() bool) error {
 
 // Close stops Run within readWake.
 func (m *Monitor) Close() { m.closed.Store(true) }
+
+// SetOnCommand registers a callback invoked on outgoing HCI scan commands observed on the monitor.
+func (m *Monitor) SetOnCommand(fn func(op uint16, params []byte)) { m.OnCommand = fn }

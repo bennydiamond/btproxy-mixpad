@@ -83,12 +83,12 @@ func (s *Server) initStats() {
 		&sensor{entityHeader: entityHeader{"advertisements_dropped", "Advertisements dropped", "mdi:alert-circle-outline"},
 			stateClass: stateTotalIncreasing, value: count(&st.advDropped)},
 		&sensor{entityHeader: entityHeader{"active_connections", "Active connections", "mdi:bluetooth-connect"},
-			stateClass: stateMeasurement, value: func() (float32, bool) {
+			value: func() (float32, bool) {
 				n, _ := s.slots()
 				return float32(n), true
 			}},
 		&sensor{entityHeader: entityHeader{"free_connection_slots", "Free connection slots", "mdi:bluetooth-settings"},
-			stateClass: stateMeasurement, value: func() (float32, bool) {
+			value: func() (float32, bool) {
 				_, free := s.slots()
 				return float32(free), true
 			}},

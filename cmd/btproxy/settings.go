@@ -105,6 +105,18 @@ func settingsTable() []setting {
 			usage:   "scanner mode: active or passive (Linux: needs kernel 5.10+, on bluez also bluetoothd --experimental, else active)",
 			section: "Bluetooth", label: "Scan mode", kind: ui.Select, options: []string{"active", "passive"},
 			doc: "`active` or `passive`"},
+		{name: "scan-interval", def: time.Duration(0),
+			usage: "raw HCI LE scan interval on Linux kernel backend, e.g. 320ms (0 uses kernel discovery)",
+			doc:   "raw HCI LE scan interval on Linux kernel backend (0 uses kernel discovery)"},
+		{name: "scan-window", def: time.Duration(0),
+			usage: "raw HCI LE scan window on Linux kernel backend, e.g. 30ms",
+			doc:   "raw HCI LE scan window on Linux kernel backend"},
+		{name: "connection-scan-window", def: time.Duration(0),
+			usage: "raw HCI LE scan window while a connection is open, e.g. 30ms",
+			doc:   "raw HCI LE scan window while a connection is open"},
+		{name: "pin-scan-mode", def: false,
+			usage: "ignore run-time scan mode changes from Home Assistant",
+			doc:   "ignore run-time scan mode changes from Home Assistant"},
 		{name: "adv-allow", def: "",
 			usage:   "forward only advertisements matching one of these comma-separated entries: MAC, OUI or prefix (AA:BB:CC, AA:BB:CC:DD:*), uuid:fe95, mfr:0x004c (default: all)",
 			section: "Bluetooth", label: "Forward only advertisements from",
@@ -176,6 +188,9 @@ func settingsTable() []setting {
 		{name: "status-file", def: "",
 			usage: "write the status, as the settings page shows it, to this file as JSON every 5 s; removed on exit",
 			doc:   "status as JSON, for scripts and the LuCI page; see [Status file](#status-file)"},
+		{name: "control-socket", def: "",
+			usage: "Unix socket path for run-time scan control (root only)",
+			doc:   "Unix socket path for run-time scan control"},
 		{name: "debug", def: false, usage: "debug logging", section: "Logging", label: "Debug logging"},
 		{name: "tray", def: defaultTray(), usage: "show a tray icon (Windows; default: when there is no console)",
 			goos: "windows", doc: "Windows tray icon", docDefault: "on when there is no console"},
@@ -396,8 +411,11 @@ type app struct {
 	uiAddr     string // the settings page's address, once it serves
 	uiToken    string
 
-	statusMu   sync.Mutex
-	statusPath string // -status-file while it is written, "" once removed
+	statusMu    sync.Mutex
+	statusPath  string // -status-file while it is written, "" once removed
+	controlMu   sync.Mutex
+	controlPath string
+	controlLn   net.Listener
 
 	stopOnce sync.Once
 	exit     func(reason string, restart bool) // in place of exiting in stop; set by in-process tests
@@ -661,6 +679,7 @@ func (a *app) stop(reason string, restart bool) {
 			r.Close()
 		}
 		a.removeStatus()
+		a.closeControl()
 		serviceExit(restart) // a Windows service stops here, and the service control manager restarts it
 		if restart {
 			err := restartSelf(env) // returns only on failure where the process image is replaced

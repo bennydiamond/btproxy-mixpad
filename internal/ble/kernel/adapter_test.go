@@ -48,6 +48,14 @@ type fakeKernel struct {
 
 	chanMaps []ble.ChannelMap // channel classifications sent
 	chanErr  error
+
+	hciScans []hciScanCall
+	hciErr   error
+}
+
+type hciScanCall struct {
+	enable, active   bool
+	interval, window time.Duration
 }
 
 func newFakeKernel() *fakeKernel {
@@ -162,11 +170,30 @@ func (k *fakeKernel) channelMaps() []ble.ChannelMap {
 	return slices.Clone(k.chanMaps)
 }
 
-type fakeMonitor struct {
-	emit atomic.Pointer[func(ble.Advert)]
-	stop chan struct{}
-	once sync.Once
+func (k *fakeKernel) applyHCIScan(_ uint16, enable, active bool, interval, window time.Duration) error {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.hciScans = append(k.hciScans, hciScanCall{enable: enable, active: active, interval: interval, window: window})
+	return k.hciErr
 }
+
+func (k *fakeKernel) lastHCIScan() (hciScanCall, int) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	if len(k.hciScans) == 0 {
+		return hciScanCall{}, 0
+	}
+	return k.hciScans[len(k.hciScans)-1], len(k.hciScans)
+}
+
+type fakeMonitor struct {
+	emit  atomic.Pointer[func(ble.Advert)]
+	onCmd atomic.Pointer[func(uint16, []byte)]
+	stop  chan struct{}
+	once  sync.Once
+}
+
+func (m *fakeMonitor) SetOnCommand(fn func(uint16, []byte)) { m.onCmd.Store(&fn) }
 
 func (m *fakeMonitor) Run(emit func(ble.Advert), _ func() bool) error {
 	m.emit.Store(&emit)

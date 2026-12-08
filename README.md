@@ -381,6 +381,10 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-backend` | `auto`, `winrt` on Windows | `auto`, `kernel`, `bluez`, `winrt` or `fake`; see [Backends](#backends) |
 | `-connections` | `3` | connection slots per adapter |
 | `-scan-mode` | `active` | `active` or `passive` |
+| `-scan-interval` | `0s` | raw HCI LE scan interval on Linux kernel backend (0 uses kernel discovery) |
+| `-scan-window` | `0s` | raw HCI LE scan window on Linux kernel backend |
+| `-connection-scan-window` | `0s` | raw HCI LE scan window while a connection is open |
+| `-pin-scan-mode` | `false` | ignore run-time scan mode changes from Home Assistant |
 | `-adv-allow`, `-adv-deny`, `-adv-deny-random` | | see [Advertisement filter](#advertisement-filter) |
 | `-scan-pause-on-connect` | `true` | stop scanning while connecting; see [Scan pause and connect retries](#scan-pause-and-connect-retries) (bluez, kernel and winrt backends) |
 | `-connect-retries` | `3` | retries of a connect that fails at once on the radio or loses the link right after; `0` disables (bluez, kernel and winrt backends) |
@@ -398,6 +402,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-ui-password`, `-ui-password-file` | | settings page password; also `$BTPROXY_UI_PASSWORD` |
 | `-ha-controls` | `true` | offer the Scanning switch and the restart buttons in Home Assistant; `false` when the host that runs btproxy controls it |
 | `-status-file` | | status as JSON, for scripts and the LuCI page; see [Status file](#status-file) |
+| `-control-socket` | | Unix socket path for run-time scan control |
 | `-debug` | `false` | debug logging |
 | `-tray` | on when there is no console | Windows tray icon |
 | `-log-file` | | also log to this file (Windows) |

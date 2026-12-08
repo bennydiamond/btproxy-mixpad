@@ -58,6 +58,10 @@ var (
 	connectRetries    int
 	connectRetryDelay time.Duration
 	avoidChannels     *ble.ChannelMap // from -avoid-wifi, parsed in main
+	scanInterval      time.Duration
+	scanWindow        time.Duration
+	connScanWindow    time.Duration
+	pinScanMode       bool
 )
 
 // setBackendOptions copies the flags the backends read into the variables above, once the settings file is
@@ -72,6 +76,10 @@ func setBackendOptions(a *app) {
 	scanPause = a.boolean("scan-pause-on-connect")
 	connectRetries = a.integer("connect-retries")
 	connectRetryDelay = a.duration("connect-retry-delay")
+	scanInterval = a.duration("scan-interval")
+	scanWindow = a.duration("scan-window")
+	connScanWindow = a.duration("connection-scan-window")
+	pinScanMode = a.boolean("pin-scan-mode")
 }
 
 func main() {
@@ -232,6 +240,11 @@ func (a *app) run() {
 	}
 	if path := a.str("status-file"); path != "" {
 		a.startStatusFile(path)
+	}
+	if path := a.str("control-socket"); path != "" {
+		if err := a.startControl(path); err != nil {
+			log.Error("control socket not served", "path", path, "err", err)
+		}
 	}
 	go a.stopOnSignal()
 	startTray(a)

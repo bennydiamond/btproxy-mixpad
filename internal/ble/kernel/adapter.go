@@ -66,6 +66,14 @@ type Options struct {
 	// AvoidChannels marks BLE data channels as bad on the controller, such as those a Wi-Fi channel next to it
 	// overlaps. Nil marks every channel usable, the controller's default, in case an earlier run left a map.
 	AvoidChannels *ble.ChannelMap
+	// HCIScan drives LE scanning through raw HCI commands instead of kernel discovery.
+	HCIScan bool
+	// ScanInterval and ScanWindow configure HCIScan (0 defaults to 320ms / 30ms).
+	ScanInterval   time.Duration
+	ScanWindow     time.Duration
+	ConnScanWindow time.Duration
+	// PinScanMode ignores run-time SetScanMode requests when true.
+	PinScanMode bool
 	ble.WatchdogOptions
 	ble.ConnectOptions // PauseOnConnect stops the monitor too (see applyScan)
 	// Log receives the adapter's log lines; nil discards them.
@@ -105,6 +113,8 @@ type system interface {
 	stackRunning() bool
 	// setChannels sends LE Set Host Channel Classification.
 	setChannels(index uint16, m ble.ChannelMap) error
+	// applyHCIScan sends LE Set Scan Parameters / Enable on a raw HCI socket.
+	applyHCIScan(index uint16, enable, active bool, interval, window time.Duration) error
 }
 
 // Adapter implements ble.Adapter on the kernel's Bluetooth stack.
@@ -141,9 +151,17 @@ type Adapter struct {
 
 	channels ble.ChannelClassifier
 
-	lastAdvert atomic.Int64 // UnixNano
-	activeScan atomic.Bool
-	recoveries atomic.Uint64
+	lastAdvert  atomic.Int64 // UnixNano
+	activeScan  atomic.Bool
+	recoveries  atomic.Uint64
+	hciApplying atomic.Bool
+	hciDirty    atomic.Bool
+
+	hciInterval   time.Duration // (mu)
+	hciWindow     time.Duration // (mu)
+	hciConnWindow time.Duration // (mu)
+	hostPaused    bool          // (mu)
+	hciLast       hciScanState  // supervisor goroutine only
 
 	source   advSource
 	kick     chan struct{}
@@ -184,9 +202,16 @@ func open(name string, opt Options, sys system) (*Adapter, error) {
 	if opt.stackCheck == 0 {
 		opt.stackCheck = defaultStackCheck
 	}
+	if opt.ScanInterval <= 0 {
+		opt.ScanInterval = defaultHCIScanInterval
+	}
+	if opt.ScanWindow <= 0 {
+		opt.ScanWindow = defaultHCIScanWindow
+	}
 	a := &Adapter{name: name, index: uint16(idx), opt: opt, log: opt.Log, sys: sys,
 		conns: map[uint64]*conn{}, kick: make(chan struct{}, 1), stop: make(chan struct{}),
-		stopped: make(chan struct{}), present: true}
+		stopped: make(chan struct{}), present: true,
+		hciInterval: opt.ScanInterval, hciWindow: opt.ScanWindow, hciConnWindow: opt.ConnScanWindow}
 	// No fast cut-off short of the budget, see retryable.
 	a.retry = opt.Retry(ble.ConnectBudget)
 	a.scan.Log = a.log
@@ -222,6 +247,11 @@ func open(name string, opt Options, sys system) (*Adapter, error) {
 	}
 	if a.source, err = sys.openMonitor(a.index); err != nil {
 		return fail(fmt.Errorf("HCI monitor: %w", err))
+	}
+	if a.opt.HCIScan {
+		if cmdSrc, ok := a.source.(interface{ SetOnCommand(func(uint16, []byte)) }); ok {
+			cmdSrc.SetOnCommand(a.onHCICommand)
+		}
 	}
 	go a.runSource(a.source)
 	go a.supervise()
@@ -390,8 +420,35 @@ func (a *Adapter) Scan(fn func(ble.Advert)) (func(), error) {
 
 // SetScanMode implements ble.ModeScanner.
 func (a *Adapter) SetScanMode(m ble.ScanMode) {
+	if a.opt.PinScanMode {
+		return
+	}
 	a.scan.SetMode(m)
 	a.kickSupervisor()
+}
+
+// SetHCIScan updates the raw HCI scan profile and host pause state at run time.
+func (a *Adapter) SetHCIScan(interval, window, connWindow time.Duration, paused bool) {
+	a.mu.Lock()
+	if interval > 0 {
+		a.hciInterval = interval
+	}
+	if window > 0 {
+		a.hciWindow = window
+	}
+	if connWindow >= 0 {
+		a.hciConnWindow = connWindow
+	}
+	a.hostPaused = paused
+	a.mu.Unlock()
+	a.kickSupervisor()
+}
+
+// HCIScanProfile returns the current HCI scan interval, window, connection window, and host pause state.
+func (a *Adapter) HCIScanProfile() (interval, window, connWindow time.Duration, paused bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.hciInterval, a.hciWindow, a.hciConnWindow, a.hostPaused
 }
 
 // ScanStatus implements ble.ModeScanner.
@@ -445,6 +502,7 @@ func (a *Adapter) checkStack() {
 func (a *Adapter) reconcile() {
 	a.mu.Lock()
 	present, needSetup, want := a.present, a.needSetup, a.scanFn != nil
+	hostPaused := a.hostPaused
 	noSource := a.source == nil
 	a.mu.Unlock()
 	connecting := a.pause.Connecting()
@@ -457,6 +515,11 @@ func (a *Adapter) reconcile() {
 		if s, err := a.sys.openMonitor(a.index); err != nil {
 			a.log.Warn("HCI monitor", "err", err)
 		} else {
+			if a.opt.HCIScan {
+				if cmdSrc, ok := s.(interface{ SetOnCommand(func(uint16, []byte)) }); ok {
+					cmdSrc.SetOnCommand(a.onHCICommand)
+				}
+			}
 			a.mu.Lock()
 			a.source = s
 			a.mu.Unlock()
@@ -476,8 +539,14 @@ func (a *Adapter) reconcile() {
 		a.mu.Lock()
 		a.needSetup, a.discovering = false, false
 		a.mu.Unlock()
+		a.hciLast = hciScanState{}
 	}
-	err := a.applyScan(want, connecting, paused)
+	var err error
+	if a.opt.HCIScan {
+		err = a.applyHCIScan(want, connecting, paused, hostPaused)
+	} else {
+		err = a.applyScan(want, connecting, paused)
+	}
 	a.noteTimeout(err)
 	switch {
 	case err != nil:
@@ -486,7 +555,7 @@ func (a *Adapter) reconcile() {
 		if want {
 			a.checkStall(true)
 		}
-	case want:
+	case want && !hostPaused:
 		a.scan.SetState(ble.ScanRunning)
 		a.checkStall(false)
 	default:
@@ -739,6 +808,7 @@ func (a *Adapter) dial(addr uint64, addrType uint32, ev ble.Events) (*conn, erro
 	a.conns[addr] = c
 	a.mu.Unlock()
 	close(c.up)
+	a.kickSupervisor()
 	return c, nil
 }
 
@@ -772,6 +842,7 @@ func (c *conn) loop() {
 		delete(c.a.conns, c.addr)
 	}
 	c.a.mu.Unlock()
+	c.a.kickSupervisor()
 	c.close()
 	if c.quiet.Load() {
 		return
@@ -822,6 +893,7 @@ func (c *conn) Disconnect() error {
 		delete(c.a.conns, c.addr)
 	}
 	c.a.mu.Unlock()
+	c.a.kickSupervisor()
 	_, err := c.a.mgmt.Command(opDisconnect, addrInfo(c.addr, c.bdType), mgmtTimeout)
 	c.close()
 	if isStatus(err, mgmtStatusNotConnected) {
