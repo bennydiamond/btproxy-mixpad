@@ -50,6 +50,8 @@ type seenEntry struct {
 	txPower      *int8
 	appearance   *uint16
 	ibeacon      *iBeaconInfo
+	eddystoneUID string
+	altbeacon    string
 	serviceUUIDs []string
 	serviceData  []serviceDataEntry
 }
@@ -67,6 +69,8 @@ type seenDevice struct {
 	TxPower      *int8              `json:"tx_power,omitempty"`
 	Appearance   *uint16            `json:"appearance,omitempty"`
 	IBeacon      *iBeaconInfo       `json:"ibeacon,omitempty"`
+	EddystoneUID string             `json:"eddystone_uid,omitempty"`
+	AltBeacon    string             `json:"altbeacon,omitempty"`
 	ServiceUUIDs []string           `json:"service_uuids,omitempty"`
 	ServiceData  []serviceDataEntry `json:"service_data,omitempty"`
 }
@@ -222,6 +226,12 @@ func (a *app) recordSeen(ad ble.Advert) {
 		ib := *parsed.ibeacon
 		e.ibeacon = &ib
 	}
+	if parsed.eddystoneUID != "" {
+		e.eddystoneUID = parsed.eddystoneUID
+	}
+	if parsed.altbeacon != "" {
+		e.altbeacon = parsed.altbeacon
+	}
 	for _, u := range parsed.uuids {
 		if !slices.Contains(e.serviceUUIDs, u) {
 			e.serviceUUIDs = append(e.serviceUUIDs, u)
@@ -287,6 +297,8 @@ func (a *app) listSeen(now time.Time) []seenDevice {
 			TxPower:      txPower,
 			Appearance:   appearance,
 			IBeacon:      ibeacon,
+			EddystoneUID: e.eddystoneUID,
+			AltBeacon:    e.altbeacon,
 			ServiceUUIDs: slices.Clone(e.serviceUUIDs),
 			ServiceData:  slices.Clone(e.serviceData),
 		})
@@ -302,15 +314,17 @@ func (a *app) listSeen(now time.Time) []seenDevice {
 }
 
 type parsedAD struct {
-	name        string
-	mfg         *uint16
-	mfgData     string
-	flags       *uint8
-	txPower     *int8
-	appearance  *uint16
-	ibeacon     *iBeaconInfo
-	uuids       []string
-	serviceData []serviceDataEntry
+	name         string
+	mfg          *uint16
+	mfgData      string
+	flags        *uint8
+	txPower      *int8
+	appearance   *uint16
+	ibeacon      *iBeaconInfo
+	eddystoneUID string
+	altbeacon    string
+	uuids        []string
+	serviceData  []serviceDataEntry
 }
 
 func parseControlAdvertAD(data []byte) parsedAD {
@@ -350,6 +364,8 @@ func parseControlAdvertAD(data []byte) parsedAD {
 						Minor:   binary.BigEndian.Uint16(val[22:24]),
 						TxPower: int8(val[24]),
 					}
+				} else if len(val) >= 26 && val[2] == 0xbe && val[3] == 0xac {
+					p.altbeacon = hex.EncodeToString(val[4:24])
 				}
 			}
 		case 0x02, 0x03:
@@ -364,6 +380,9 @@ func parseControlAdvertAD(data []byte) parsedAD {
 					UUID: ble.UUIDFromLE(val[:2]).String(),
 					Data: hex.EncodeToString(val[2:]),
 				})
+				if binary.LittleEndian.Uint16(val[:2]) == 0xfeaa && len(val) >= 20 && val[2] == 0x00 {
+					p.eddystoneUID = hex.EncodeToString(val[4:20])
+				}
 			}
 		case 0x20:
 			if len(val) >= 4 {
