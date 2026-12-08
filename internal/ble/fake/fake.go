@@ -55,6 +55,7 @@ type Adapter struct {
 	down     bool
 	scanning bool
 	conns    map[*conn]bool
+	bonds    map[uint64]bool
 }
 
 func (a *Adapter) MAC() uint64 {
@@ -139,7 +140,7 @@ func (a *Adapter) Scan(fn func(ble.Advert)) (func(), error) {
 				down := a.down
 				a.mu.Unlock()
 				if !down {
-					fn(ble.Advert{Addr: FakeAddr, AddrType: ble.AddrRandom, RSSI: -60, Data: data})
+					fn(ble.Advert{Addr: FakeAddr, AddrType: ble.AddrRandom, RSSI: -60, Connectable: true, Data: data})
 				}
 			}
 		}
@@ -167,7 +168,7 @@ func (a *Adapter) Connect(addr uint64, _ uint32, ev ble.Events) (ble.Conn, error
 		time.Sleep(time.Second)
 		return nil, errors.New("device not found")
 	}
-	c := &conn{ev: ev, value: []byte("hello"), done: make(chan struct{}), every: a.NotifyEvery}
+	c := &conn{a: a, addr: addr, ev: ev, value: []byte("hello"), done: make(chan struct{}), every: a.NotifyEvery}
 	if c.every == 0 {
 		c.every = time.Second
 	}
@@ -185,9 +186,23 @@ func (a *Adapter) Connect(addr uint64, _ uint32, ev ble.Events) (ble.Conn, error
 
 func (*Adapter) ClearCache(uint64) error { return nil }
 
+// Bonds returns the addresses paired with the fake adapter.
+func (a *Adapter) Bonds() []uint64 {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	out := make([]uint64, 0, len(a.bonds))
+	for addr := range a.bonds {
+		out = append(out, addr)
+	}
+	return out
+}
+
 // Unpair drops the connection to FakeAddr, as BlueZ does when it removes a device. Other addresses have no
 // bond to remove, which succeeds, as with the bluez backend.
-func (*Adapter) Unpair(addr uint64) error {
+func (a *Adapter) Unpair(addr uint64) error {
+	a.mu.Lock()
+	delete(a.bonds, addr)
+	a.mu.Unlock()
 	if addr != FakeAddr {
 		return nil
 	}
@@ -231,6 +246,8 @@ var live struct {
 }
 
 type conn struct {
+	a     *Adapter
+	addr  uint64
 	ev    ble.Events
 	every time.Duration // how often the echo characteristic notifies
 
@@ -334,6 +351,14 @@ func (c *conn) Pair() error {
 	defer c.mu.Unlock()
 	if c.closed {
 		return ble.ErrNotConnected
+	}
+	if c.a != nil {
+		c.a.mu.Lock()
+		if c.a.bonds == nil {
+			c.a.bonds = map[uint64]bool{}
+		}
+		c.a.bonds[c.addr] = true
+		c.a.mu.Unlock()
 	}
 	return nil
 }

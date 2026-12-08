@@ -112,7 +112,7 @@ func (a *Adapter) onHCICommand(op uint16, params []byte) {
 		}
 		if active != (a.scan.Effective() == ble.ScanActive) || iv != wantIv || win != wantWin {
 			a.mu.Lock()
-			want := a.scanFn != nil && !a.hostPaused
+			want := len(a.scanFns) > 0 && !a.hostPaused
 			a.mu.Unlock()
 			if want {
 				a.hciDirty.Store(true)
@@ -126,7 +126,7 @@ func (a *Adapter) onHCICommand(op uint16, params []byte) {
 		en := params[0] == 0x01
 		if !en {
 			a.mu.Lock()
-			want := a.scanFn != nil && !a.hostPaused
+			want := len(a.scanFns) > 0 && !a.hostPaused
 			a.mu.Unlock()
 			if want && !a.pause.Connecting() {
 				a.hciDirty.Store(true)

@@ -21,10 +21,11 @@ const (
 // at most MaxAdvert bytes. Data is only valid during the call to the scan callback that receives it: backends
 // may reuse the buffer for the next advertisement, so a callback that keeps the data copies it.
 type Advert struct {
-	Addr     uint64
-	AddrType uint32
-	RSSI     int8
-	Data     []byte
+	Addr        uint64
+	AddrType    uint32
+	RSSI        int8
+	Connectable bool
+	Data        []byte
 }
 
 // UUID is a 128-bit UUID split the way the ESPHome API carries it: Hi holds the first 8 bytes.

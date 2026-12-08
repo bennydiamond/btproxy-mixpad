@@ -34,13 +34,14 @@ const statusMore = 1
 
 // report is one advertising report. data points into the event buffer.
 type report struct {
-	addr      uint64
-	addrType  uint32
-	rssi      int8
-	scannable bool // a scan request gets a scan response
-	scanRsp   bool
-	status    int // extended reports' data status
-	data      []byte
+	addr        uint64
+	addrType    uint32
+	rssi        int8
+	connectable bool
+	scannable   bool // a scan request gets a scan response
+	scanRsp     bool
+	status      int // extended reports' data status
+	data        []byte
 }
 
 // parseEvent calls fn for every advertising report in an HCI event packet: event code, parameter length,
@@ -70,7 +71,8 @@ func parseEvent(ev []byte, fn func(report)) {
 			typ := p[0]
 			at, r.data, r.rssi = p[1], p[9:9+dl], int8(p[9+dl])
 			r.addr = ble.AddrFromLE(p[2:8])
-			r.scannable = typ == 0x00 || typ == 0x02 // ADV_IND, ADV_SCAN_IND
+			r.connectable = typ == 0x00 || typ == 0x01 // ADV_IND, ADV_DIRECT_IND
+			r.scannable = typ == 0x00 || typ == 0x02   // ADV_IND, ADV_SCAN_IND
 			r.scanRsp = typ == 0x04
 			p = p[10+dl:]
 		case subLEExtAdvReport:
@@ -83,6 +85,7 @@ func parseEvent(ev []byte, fn func(report)) {
 			typ := int(p[0]) | int(p[1])<<8
 			at, r.data, r.rssi = p[2], p[24:24+dl], int8(p[13])
 			r.addr = ble.AddrFromLE(p[3:9])
+			r.connectable = typ&1 != 0 // bit 0: connectable advertising
 			r.scannable = typ&extScannable != 0
 			r.scanRsp = typ&extScanRsp != 0
 			r.status = typ & extStatus >> 5
@@ -155,12 +158,13 @@ func (d *decoder) report(r report, now time.Time) {
 		return
 	}
 
-	ad := ble.Advert{Addr: r.addr, AddrType: r.addrType, RSSI: r.rssi}
+	ad := ble.Advert{Addr: r.addr, AddrType: r.addrType, RSSI: r.rssi, Connectable: r.connectable}
 	switch {
 	case r.scanRsp:
 		var prev []byte
 		if h := d.find(k); h != nil {
 			prev = h.ad.Data
+			ad.Connectable = h.ad.Connectable
 			h.key = 0
 			if ad.RSSI == 0 {
 				ad.RSSI = h.ad.RSSI // a response without an RSSI takes the advertisement's

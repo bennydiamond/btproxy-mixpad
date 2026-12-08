@@ -133,6 +133,20 @@ func decode(list []string, size int) [][]byte {
 	return keys
 }
 
+// list returns the addresses that have a long term key in the store.
+func (s *bondStore) list() []uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var addrs []uint64
+	for _, k := range decode(s.data.LTKs, ltkSize) {
+		addr := ble.AddrFromLE(k)
+		if !slices.Contains(addrs, addr) {
+			addrs = append(addrs, addr)
+		}
+	}
+	return addrs
+}
+
 // has tells whether there is a long term key for the device.
 func (s *bondStore) has(addr uint64) bool {
 	s.mu.Lock()

@@ -134,9 +134,10 @@ type Adapter struct {
 	scan  ble.ScanCell  // the mode and status reported; ActiveOnly once the kernel turns out to have no advertisement monitors
 	pause ble.ScanPause // connects in progress, during which discovery must not start
 
-	mu     sync.Mutex
-	scanFn func(ble.Advert)
-	conns  map[uint64]*conn
+	mu         sync.Mutex
+	scanFns    map[uint64]func(ble.Advert)
+	nextScanID uint64
+	conns      map[uint64]*conn
 
 	// Supervisor state: the supervisor goroutine alone writes these, except where noted.
 	present     bool   // the controller exists (mu)
@@ -392,26 +393,45 @@ func (a *Adapter) runSource(s advSource) {
 func (a *Adapter) advert(ad ble.Advert) {
 	a.lastAdvert.Store(time.Now().UnixNano())
 	a.mu.Lock()
-	fn := a.scanFn
+	var fns []func(ble.Advert)
+	if len(a.scanFns) > 0 {
+		fns = make([]func(ble.Advert), 0, len(a.scanFns))
+		for _, fn := range a.scanFns {
+			fns = append(fns, fn)
+		}
+	}
 	a.mu.Unlock()
-	if fn != nil {
+	for _, fn := range fns {
 		fn(ad)
 	}
+}
+
+// Bonds returns the addresses of paired devices in the bond store.
+func (a *Adapter) Bonds() []uint64 {
+	return a.bonds.list()
 }
 
 // Scan implements ble.Adapter.
 func (a *Adapter) Scan(fn func(ble.Advert)) (func(), error) {
 	a.mu.Lock()
-	a.scanFn = fn
+	if a.scanFns == nil {
+		a.scanFns = make(map[uint64]func(ble.Advert))
+	}
+	first := len(a.scanFns) == 0
+	a.nextScanID++
+	id := a.nextScanID
+	a.scanFns[id] = fn
 	a.mu.Unlock()
-	a.lastAdvert.Store(time.Now().UnixNano())
-	a.scan.SetState(ble.ScanStarting)
+	if first {
+		a.lastAdvert.Store(time.Now().UnixNano())
+		a.scan.SetState(ble.ScanStarting)
+	}
 	a.kickSupervisor()
 	var once sync.Once
 	return func() {
 		once.Do(func() {
 			a.mu.Lock()
-			a.scanFn = nil
+			delete(a.scanFns, id)
 			a.mu.Unlock()
 			a.kickSupervisor()
 		})
@@ -501,7 +521,7 @@ func (a *Adapter) checkStack() {
 
 func (a *Adapter) reconcile() {
 	a.mu.Lock()
-	present, needSetup, want := a.present, a.needSetup, a.scanFn != nil
+	present, needSetup, want := a.present, a.needSetup, len(a.scanFns) > 0
 	hostPaused := a.hostPaused
 	noSource := a.source == nil
 	a.mu.Unlock()
