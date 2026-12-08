@@ -78,6 +78,7 @@ type Server struct {
 	log     *logx.Logger
 
 	keyChanged atomic.Bool // a key from a client was saved, and the restart that applies it is pending
+	advFilter  atomic.Pointer[ble.AdvFilter]
 
 	mu       sync.Mutex
 	clients  map[*client]bool
@@ -139,6 +140,7 @@ func NewServer(cfg Config, adapter ble.Adapter, log *logx.Logger) *Server {
 		helloTimeout: helloTimeout, setupTimeout: setupTimeout, disconnectDrain: disconnectDrain,
 		perHostMax: maxClientsPerHost,
 	}
+	s.advFilter.Store(cfg.AdvFilter)
 	s.initScanner()
 	s.initStats()
 	s.initEntities()
@@ -328,11 +330,16 @@ func (s *Server) updateScan() {
 	}
 }
 
+// SetAdvFilter replaces the runtime advertisement filter safely while serving.
+func (s *Server) SetAdvFilter(f *ble.AdvFilter) {
+	s.advFilter.Store(f)
+}
+
 // onAdvert encodes an advertisement into the batch being collected, copying its data, which is only valid
 // during the call. Advertisements the filter drops stop here, before the lock. The adapter has counted them
 // by then, so its stall watchdog and raw advertisement checks see every advertisement, filtered or not.
 func (s *Server) onAdvert(a ble.Advert) {
-	if !s.cfg.AdvFilter.Allow(a) {
+	if !s.advFilter.Load().Allow(a) {
 		return
 	}
 	s.mu.Lock()

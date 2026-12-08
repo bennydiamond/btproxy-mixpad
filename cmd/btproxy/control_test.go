@@ -98,6 +98,12 @@ func TestControlSocket(t *testing.T) {
 	if r := send(`{"cmd":"bogus"}`); r.OK || r.Error == "" {
 		t.Fatalf("expected error on unknown cmd, got %+v", r)
 	}
+	if r := send(`{"cmd":"set_adv_deny","adv_deny":"AA:BB:CC:DD:EE:01","adv_deny_random":false}`); !r.OK {
+		t.Fatalf("set_adv_deny failed: %+v", r)
+	}
+	if r := send(`{"cmd":"set_adv_deny","adv_deny":"not-a-filter"}`); r.OK || r.Error == "" {
+		t.Fatalf("expected error on invalid set_adv_deny, got %+v", r)
+	}
 
 	// Passive seen cache populated from fake.Adapter without any explicit scan command.
 	deadline := time.Now().Add(3 * time.Second)

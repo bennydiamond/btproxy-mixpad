@@ -45,11 +45,13 @@ type seenDevice struct {
 }
 
 type controlReq struct {
-	Cmd          string `json:"cmd"`
-	IntervalMS   int    `json:"interval_ms,omitempty"`
-	WindowMS     int    `json:"window_ms,omitempty"`
-	ConnWindowMS *int   `json:"conn_window_ms,omitempty"`
-	Paused       bool   `json:"paused,omitempty"`
+	Cmd           string  `json:"cmd"`
+	IntervalMS    int     `json:"interval_ms,omitempty"`
+	WindowMS      int     `json:"window_ms,omitempty"`
+	ConnWindowMS  *int    `json:"conn_window_ms,omitempty"`
+	Paused        bool    `json:"paused,omitempty"`
+	AdvDeny       *string `json:"adv_deny,omitempty"`
+	AdvDenyRandom *bool   `json:"adv_deny_random,omitempty"`
 }
 
 type controlResp struct {
@@ -285,6 +287,27 @@ func (a *app) dispatchControl(req controlReq) controlResp {
 		return controlResp{OK: true}
 	case "seen":
 		return controlResp{OK: true, Seen: a.listSeen(time.Now())}
+	case "set_adv_deny":
+		deny := a.str("adv-deny")
+		if req.AdvDeny != nil {
+			deny = *req.AdvDeny
+		}
+		denyRandom := a.boolean("adv-deny-random")
+		if req.AdvDenyRandom != nil {
+			denyRandom = *req.AdvDenyRandom
+		}
+		f, err := ble.ParseAdvFilter(a.str("adv-allow"), deny, denyRandom)
+		if err != nil {
+			return controlResp{OK: false, Error: err.Error()}
+		}
+		a.mu.Lock()
+		for _, n := range a.nodes {
+			if n.srv != nil {
+				n.srv.SetAdvFilter(f)
+			}
+		}
+		a.mu.Unlock()
+		return controlResp{OK: true}
 	default:
 		return controlResp{OK: false, Error: "unknown command"}
 	}
