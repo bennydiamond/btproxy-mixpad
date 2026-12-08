@@ -3,8 +3,11 @@ package main
 import (
 	"bufio"
 	"cmp"
+	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"slices"
@@ -22,6 +25,18 @@ type hciScanController interface {
 	HCIScanProfile() (interval, window, connWindow time.Duration, paused bool)
 }
 
+type serviceDataEntry struct {
+	UUID string `json:"uuid"`
+	Data string `json:"data,omitempty"`
+}
+
+type iBeaconInfo struct {
+	UUID    string `json:"uuid"`
+	Major   uint16 `json:"major"`
+	Minor   uint16 `json:"minor"`
+	TxPower int8   `json:"tx_power"`
+}
+
 type seenEntry struct {
 	addr         string
 	addrType     uint32
@@ -30,18 +45,30 @@ type seenEntry struct {
 	connectable  bool
 	name         string
 	manufacturer *uint16
+	mfgData      string
+	flags        *uint8
+	txPower      *int8
+	appearance   *uint16
+	ibeacon      *iBeaconInfo
 	serviceUUIDs []string
+	serviceData  []serviceDataEntry
 }
 
 type seenDevice struct {
-	Address      string   `json:"address"`
-	AddressType  uint32   `json:"address_type"`
-	Name         string   `json:"name,omitempty"`
-	RSSI         int8     `json:"rssi"`
-	AgeMS        int64    `json:"age_ms"`
-	Connectable  bool     `json:"connectable"`
-	Manufacturer int32    `json:"manufacturer"`
-	ServiceUUIDs []string `json:"service_uuids,omitempty"`
+	Address      string             `json:"address"`
+	AddressType  uint32             `json:"address_type"`
+	Name         string             `json:"name,omitempty"`
+	RSSI         int8               `json:"rssi"`
+	AgeMS        int64              `json:"age_ms"`
+	Connectable  bool               `json:"connectable"`
+	Manufacturer int32              `json:"manufacturer"`
+	MfgData      string             `json:"manufacturer_data,omitempty"`
+	Flags        *uint8             `json:"flags,omitempty"`
+	TxPower      *int8              `json:"tx_power,omitempty"`
+	Appearance   *uint16            `json:"appearance,omitempty"`
+	IBeacon      *iBeaconInfo       `json:"ibeacon,omitempty"`
+	ServiceUUIDs []string           `json:"service_uuids,omitempty"`
+	ServiceData  []serviceDataEntry `json:"service_data,omitempty"`
 }
 
 type controlReq struct {
@@ -138,7 +165,7 @@ func (a *app) handleControlConn(c net.Conn) {
 }
 
 func (a *app) recordSeen(ad ble.Advert) {
-	name, mfg, uuids := parseControlAdvertAD(ad.Data)
+	parsed := parseControlAdvertAD(ad.Data)
 	now := time.Now()
 	a.seenMu.Lock()
 	defer a.seenMu.Unlock()
@@ -169,16 +196,48 @@ func (a *app) recordSeen(ad ble.Advert) {
 	if ad.Connectable {
 		e.connectable = true
 	}
-	if name != "" {
-		e.name = name
+	if parsed.name != "" {
+		e.name = parsed.name
 	}
-	if mfg != nil {
-		v := *mfg
+	if parsed.mfg != nil {
+		v := *parsed.mfg
 		e.manufacturer = &v
+		if parsed.mfgData != "" {
+			e.mfgData = parsed.mfgData
+		}
 	}
-	for _, u := range uuids {
+	if parsed.flags != nil {
+		v := *parsed.flags
+		e.flags = &v
+	}
+	if parsed.txPower != nil {
+		v := *parsed.txPower
+		e.txPower = &v
+	}
+	if parsed.appearance != nil {
+		v := *parsed.appearance
+		e.appearance = &v
+	}
+	if parsed.ibeacon != nil {
+		ib := *parsed.ibeacon
+		e.ibeacon = &ib
+	}
+	for _, u := range parsed.uuids {
 		if !slices.Contains(e.serviceUUIDs, u) {
 			e.serviceUUIDs = append(e.serviceUUIDs, u)
+		}
+	}
+	for _, sd := range parsed.serviceData {
+		replaced := false
+		for i := range e.serviceData {
+			if e.serviceData[i].UUID == sd.UUID {
+				e.serviceData[i].Data = sd.Data
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			e.serviceData = append(e.serviceData, sd)
 		}
 	}
 }
@@ -195,6 +254,26 @@ func (a *app) listSeen(now time.Time) []seenDevice {
 		if e.manufacturer != nil {
 			mfg = int32(*e.manufacturer)
 		}
+		var flags *uint8
+		if e.flags != nil {
+			v := *e.flags
+			flags = &v
+		}
+		var txPower *int8
+		if e.txPower != nil {
+			v := *e.txPower
+			txPower = &v
+		}
+		var appearance *uint16
+		if e.appearance != nil {
+			v := *e.appearance
+			appearance = &v
+		}
+		var ibeacon *iBeaconInfo
+		if e.ibeacon != nil {
+			ib := *e.ibeacon
+			ibeacon = &ib
+		}
 		out = append(out, seenDevice{
 			Address:      e.addr,
 			AddressType:  e.addrType,
@@ -203,7 +282,13 @@ func (a *app) listSeen(now time.Time) []seenDevice {
 			AgeMS:        age,
 			Connectable:  e.connectable,
 			Manufacturer: mfg,
+			MfgData:      e.mfgData,
+			Flags:        flags,
+			TxPower:      txPower,
+			Appearance:   appearance,
+			IBeacon:      ibeacon,
 			ServiceUUIDs: slices.Clone(e.serviceUUIDs),
+			ServiceData:  slices.Clone(e.serviceData),
 		})
 	}
 	a.seenMu.Unlock()
@@ -216,31 +301,90 @@ func (a *app) listSeen(now time.Time) []seenDevice {
 	return out
 }
 
-func parseControlAdvertAD(data []byte) (name string, mfg *uint16, uuids []string) {
+type parsedAD struct {
+	name        string
+	mfg         *uint16
+	mfgData     string
+	flags       *uint8
+	txPower     *int8
+	appearance  *uint16
+	ibeacon     *iBeaconInfo
+	uuids       []string
+	serviceData []serviceDataEntry
+}
+
+func parseControlAdvertAD(data []byte) parsedAD {
+	var p parsedAD
 	var shortName string
 	for typ, val := range ble.ADs(data) {
 		switch typ {
+		case 0x01: // Flags
+			if len(val) >= 1 {
+				v := val[0]
+				p.flags = &v
+			}
 		case 0x09:
-			name = strings.TrimRight(string(val), "\x00")
+			p.name = strings.TrimRight(string(val), "\x00")
 		case 0x08:
 			shortName = strings.TrimRight(string(val), "\x00")
-		case 0xFF:
-			if len(val) >= 2 && mfg == nil {
+		case 0x0A: // TX Power Level
+			if len(val) >= 1 {
+				v := int8(val[0])
+				p.txPower = &v
+			}
+		case 0x19: // Appearance
+			if len(val) >= 2 {
 				v := uint16(val[0]) | uint16(val[1])<<8
-				mfg = &v
+				p.appearance = &v
+			}
+		case 0xFF:
+			if len(val) >= 2 && p.mfg == nil {
+				v := uint16(val[0]) | uint16(val[1])<<8
+				p.mfg = &v
+				p.mfgData = hex.EncodeToString(val[2:])
+				if v == 0x004c && len(val) >= 25 && val[2] == 0x02 && val[3] == 0x15 {
+					b := val[4:20]
+					p.ibeacon = &iBeaconInfo{
+						UUID:    fmt.Sprintf("%08x-%04x-%04x-%04x-%012x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16]),
+						Major:   binary.BigEndian.Uint16(val[20:22]),
+						Minor:   binary.BigEndian.Uint16(val[22:24]),
+						TxPower: int8(val[24]),
+					}
+				}
 			}
 		case 0x02, 0x03:
-			appendUUIDs(&uuids, val, 2)
+			appendUUIDs(&p.uuids, val, 2)
 		case 0x04, 0x05:
-			appendUUIDs(&uuids, val, 4)
+			appendUUIDs(&p.uuids, val, 4)
 		case 0x06, 0x07:
-			appendUUIDs(&uuids, val, 16)
+			appendUUIDs(&p.uuids, val, 16)
+		case 0x16:
+			if len(val) >= 2 {
+				p.serviceData = append(p.serviceData, serviceDataEntry{
+					UUID: ble.UUIDFromLE(val[:2]).String(),
+					Data: hex.EncodeToString(val[2:]),
+				})
+			}
+		case 0x20:
+			if len(val) >= 4 {
+				p.serviceData = append(p.serviceData, serviceDataEntry{
+					UUID: ble.UUIDFromLE(val[:4]).String(),
+					Data: hex.EncodeToString(val[4:]),
+				})
+			}
+		case 0x21:
+			if len(val) >= 16 {
+				p.serviceData = append(p.serviceData, serviceDataEntry{
+					UUID: ble.UUIDFromLE(val[:16]).String(),
+					Data: hex.EncodeToString(val[16:]),
+				})
+			}
 		}
 	}
-	if name == "" {
-		name = shortName
+	if p.name == "" {
+		p.name = shortName
 	}
-	return name, mfg, uuids
+	return p
 }
 
 func appendUUIDs(dst *[]string, val []byte, step int) {

@@ -111,7 +111,7 @@ func TestControlSocket(t *testing.T) {
 		r := send(`{"cmd":"seen"}`)
 		if r.OK && len(r.Seen) > 0 {
 			d := r.Seen[0]
-			if d.Address != "AA:BB:CC:DD:EE:01" || d.Name != "fake" || !d.Connectable || d.Manufacturer != 0xffff {
+			if d.Address != "AA:BB:CC:DD:EE:01" || d.Name != "fake" || !d.Connectable || d.Manufacturer != 0xffff || d.MfgData != "0102" || d.Flags == nil || *d.Flags != 0x06 {
 				t.Fatalf("unexpected seen device: %+v", d)
 			}
 			break
