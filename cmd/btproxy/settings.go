@@ -416,6 +416,10 @@ type app struct {
 	controlMu   sync.Mutex
 	controlPath string
 	controlLn   net.Listener
+	seenStop    func()
+
+	seenMu sync.Mutex
+	seen   map[uint64]*seenEntry
 
 	stopOnce sync.Once
 	exit     func(reason string, restart bool) // in place of exiting in stop; set by in-process tests

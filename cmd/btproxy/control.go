@@ -2,18 +2,19 @@ package main
 
 import (
 	"bufio"
+	"cmp"
 	"encoding/json"
 	"errors"
 	"net"
 	"os"
 	"slices"
-	"sync"
+	"strings"
 	"time"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
 )
 
-const maxSubscribeDuration = 60 * time.Second
+const maxSeenDevices = 1024
 
 // hciScanController is implemented by adapters that support runtime raw HCI scan profile changes.
 type hciScanController interface {
@@ -21,41 +22,45 @@ type hciScanController interface {
 	HCIScanProfile() (interval, window, connWindow time.Duration, paused bool)
 }
 
-// bondLister is implemented by adapters that persist paired device bonds.
-type bondLister interface {
-	Bonds() []uint64
+type seenEntry struct {
+	addr         string
+	addrType     uint32
+	rssi         int8
+	lastHeard    time.Time
+	connectable  bool
+	name         string
+	manufacturer *uint16
+	serviceUUIDs []string
+}
+
+type seenDevice struct {
+	Address      string   `json:"address"`
+	AddressType  uint32   `json:"address_type"`
+	Name         string   `json:"name,omitempty"`
+	RSSI         int8     `json:"rssi"`
+	AgeMS        int64    `json:"age_ms"`
+	Connectable  bool     `json:"connectable"`
+	Manufacturer int32    `json:"manufacturer"`
+	ServiceUUIDs []string `json:"service_uuids,omitempty"`
 }
 
 type controlReq struct {
-	Cmd          string  `json:"cmd"`
-	IntervalMS   int     `json:"interval_ms,omitempty"`
-	WindowMS     int     `json:"window_ms,omitempty"`
-	ConnWindowMS *int    `json:"conn_window_ms,omitempty"`
-	Paused       bool    `json:"paused,omitempty"`
-	Address      string  `json:"address,omitempty"`
-	AddressType  *uint32 `json:"address_type,omitempty"`
+	Cmd          string `json:"cmd"`
+	IntervalMS   int    `json:"interval_ms,omitempty"`
+	WindowMS     int    `json:"window_ms,omitempty"`
+	ConnWindowMS *int   `json:"conn_window_ms,omitempty"`
+	Paused       bool   `json:"paused,omitempty"`
 }
 
 type controlResp struct {
-	OK           bool     `json:"ok"`
-	Error        string   `json:"error,omitempty"`
-	Version      string   `json:"version,omitempty"`
-	IntervalMS   int      `json:"interval_ms,omitempty"`
-	WindowMS     int      `json:"window_ms,omitempty"`
-	ConnWindowMS int      `json:"conn_window_ms,omitempty"`
-	Paused       bool     `json:"paused,omitempty"`
-	Bonds        []string `json:"bonds,omitempty"`
-}
-
-type controlEvent struct {
-	Event        string   `json:"event"`
-	Address      string   `json:"address"`
-	AddressType  uint32   `json:"address_type"`
-	RSSI         int8     `json:"rssi"`
-	Connectable  bool     `json:"connectable"`
-	Name         string   `json:"name,omitempty"`
-	Manufacturer *uint16  `json:"manufacturer,omitempty"`
-	ServiceUUIDs []string `json:"service_uuids,omitempty"`
+	OK           bool         `json:"ok"`
+	Error        string       `json:"error,omitempty"`
+	Version      string       `json:"version,omitempty"`
+	IntervalMS   int          `json:"interval_ms,omitempty"`
+	WindowMS     int          `json:"window_ms,omitempty"`
+	ConnWindowMS int          `json:"conn_window_ms,omitempty"`
+	Paused       bool         `json:"paused,omitempty"`
+	Seen         []seenDevice `json:"seen,omitempty"`
 }
 
 func (a *app) startControl(path string) error {
@@ -69,9 +74,16 @@ func (a *app) startControl(path string) error {
 		_ = os.Remove(path)
 		return err
 	}
+	var seenStop func()
+	if adp := a.firstAdapter(); adp != nil {
+		if stop, err := adp.Scan(a.recordSeen); err == nil {
+			seenStop = stop
+		}
+	}
 	a.controlMu.Lock()
 	a.controlPath = path
 	a.controlLn = ln
+	a.seenStop = seenStop
 	a.controlMu.Unlock()
 	go a.serveControl(ln)
 	return nil
@@ -79,9 +91,12 @@ func (a *app) startControl(path string) error {
 
 func (a *app) closeControl() {
 	a.controlMu.Lock()
-	ln, path := a.controlLn, a.controlPath
-	a.controlLn, a.controlPath = nil, ""
+	ln, path, stop := a.controlLn, a.controlPath, a.seenStop
+	a.controlLn, a.controlPath, a.seenStop = nil, "", nil
 	a.controlMu.Unlock()
+	if stop != nil {
+		stop()
+	}
 	if ln != nil {
 		_ = ln.Close()
 	}
@@ -109,112 +124,121 @@ func (a *app) handleControlConn(c net.Conn) {
 	sc.Buffer(make([]byte, 4096), 64*1024)
 	for sc.Scan() {
 		var req controlReq
+		var resp controlResp
 		if err := json.Unmarshal(sc.Bytes(), &req); err != nil {
-			b, _ := json.Marshal(controlResp{OK: false, Error: "invalid json"})
-			_, _ = c.Write(append(b, '\n'))
-			continue
+			resp = controlResp{OK: false, Error: "invalid json"}
+		} else {
+			resp = a.dispatchControl(req)
 		}
-		if req.Cmd == "subscribe" {
-			a.handleSubscribe(c, sc)
-			return
-		}
-		resp := a.dispatchControl(req)
 		b, _ := json.Marshal(resp)
 		_, _ = c.Write(append(b, '\n'))
 	}
 }
 
-func (a *app) handleSubscribe(c net.Conn, sc *bufio.Scanner) {
-	adp := a.firstAdapter()
-	if adp == nil {
-		b, _ := json.Marshal(controlResp{OK: false, Error: "no adapter"})
-		_, _ = c.Write(append(b, '\n'))
-		return
+func (a *app) recordSeen(ad ble.Advert) {
+	name, mfg, uuids := parseControlAdvertAD(ad.Data)
+	now := time.Now()
+	a.seenMu.Lock()
+	defer a.seenMu.Unlock()
+	if a.seen == nil {
+		a.seen = make(map[uint64]*seenEntry, maxSeenDevices)
 	}
-	var writeMu sync.Mutex
-	writeJSON := func(v any) error {
-		b, err := json.Marshal(v)
-		if err != nil {
-			return err
+	e, exists := a.seen[ad.Addr]
+	if !exists {
+		if len(a.seen) >= maxSeenDevices {
+			var oldestKey uint64
+			var oldestAt time.Time
+			first := true
+			for k, v := range a.seen {
+				if first || v.lastHeard.Before(oldestAt) {
+					oldestKey, oldestAt, first = k, v.lastHeard, false
+				}
+			}
+			if !first {
+				delete(a.seen, oldestKey)
+			}
 		}
-		writeMu.Lock()
-		defer writeMu.Unlock()
-		_, err = c.Write(append(b, '\n'))
-		return err
+		e = &seenEntry{addr: ble.FormatMAC(ad.Addr)}
+		a.seen[ad.Addr] = e
 	}
-
-	done := make(chan struct{})
-	var closeOnce sync.Once
-	finish := func() {
-		closeOnce.Do(func() {
-			close(done)
-			_ = c.Close()
-		})
+	e.addrType = ad.AddrType
+	e.rssi = ad.RSSI
+	e.lastHeard = now
+	if ad.Connectable {
+		e.connectable = true
 	}
-
-	if err := writeJSON(controlResp{OK: true}); err != nil {
-		return
+	if name != "" {
+		e.name = name
 	}
-
-	stop, err := adp.Scan(func(ad ble.Advert) {
-		ev := parseControlAdvert(ad)
-		if err := writeJSON(ev); err != nil {
-			finish()
+	if mfg != nil {
+		v := *mfg
+		e.manufacturer = &v
+	}
+	for _, u := range uuids {
+		if !slices.Contains(e.serviceUUIDs, u) {
+			e.serviceUUIDs = append(e.serviceUUIDs, u)
 		}
-	})
-	if err != nil {
-		_ = writeJSON(controlResp{OK: false, Error: err.Error()})
-		return
-	}
-	defer stop()
-
-	go func() {
-		for sc.Scan() {
-		}
-		finish()
-	}()
-
-	t := time.NewTimer(maxSubscribeDuration)
-	defer t.Stop()
-	select {
-	case <-done:
-	case <-t.C:
-		finish()
 	}
 }
 
-func parseControlAdvert(ad ble.Advert) controlEvent {
-	ev := controlEvent{
-		Event:       "adv",
-		Address:     ble.FormatMAC(ad.Addr),
-		AddressType: ad.AddrType,
-		RSSI:        ad.RSSI,
-		Connectable: ad.Connectable,
+func (a *app) listSeen(now time.Time) []seenDevice {
+	a.seenMu.Lock()
+	out := make([]seenDevice, 0, len(a.seen))
+	for _, e := range a.seen {
+		age := now.Sub(e.lastHeard).Milliseconds()
+		if age < 0 {
+			age = 0
+		}
+		mfg := int32(-1)
+		if e.manufacturer != nil {
+			mfg = int32(*e.manufacturer)
+		}
+		out = append(out, seenDevice{
+			Address:      e.addr,
+			AddressType:  e.addrType,
+			Name:         e.name,
+			RSSI:         e.rssi,
+			AgeMS:        age,
+			Connectable:  e.connectable,
+			Manufacturer: mfg,
+			ServiceUUIDs: slices.Clone(e.serviceUUIDs),
+		})
 	}
+	a.seenMu.Unlock()
+	slices.SortFunc(out, func(x, y seenDevice) int {
+		if c := cmp.Compare(y.RSSI, x.RSSI); c != 0 {
+			return c
+		}
+		return cmp.Compare(x.Address, y.Address)
+	})
+	return out
+}
+
+func parseControlAdvertAD(data []byte) (name string, mfg *uint16, uuids []string) {
 	var shortName string
-	for typ, val := range ble.ADs(ad.Data) {
+	for typ, val := range ble.ADs(data) {
 		switch typ {
-		case 0x09: // Complete Local Name
-			ev.Name = string(val)
-		case 0x08: // Shortened Local Name
-			shortName = string(val)
-		case 0xFF: // Manufacturer Specific Data
-			if len(val) >= 2 && ev.Manufacturer == nil {
-				mfg := uint16(val[0]) | uint16(val[1])<<8
-				ev.Manufacturer = &mfg
+		case 0x09:
+			name = strings.TrimRight(string(val), "\x00")
+		case 0x08:
+			shortName = strings.TrimRight(string(val), "\x00")
+		case 0xFF:
+			if len(val) >= 2 && mfg == nil {
+				v := uint16(val[0]) | uint16(val[1])<<8
+				mfg = &v
 			}
-		case 0x02, 0x03: // 16-bit Service UUIDs
-			appendUUIDs(&ev.ServiceUUIDs, val, 2)
-		case 0x04, 0x05: // 32-bit Service UUIDs
-			appendUUIDs(&ev.ServiceUUIDs, val, 4)
-		case 0x06, 0x07: // 128-bit Service UUIDs
-			appendUUIDs(&ev.ServiceUUIDs, val, 16)
+		case 0x02, 0x03:
+			appendUUIDs(&uuids, val, 2)
+		case 0x04, 0x05:
+			appendUUIDs(&uuids, val, 4)
+		case 0x06, 0x07:
+			appendUUIDs(&uuids, val, 16)
 		}
 	}
-	if ev.Name == "" {
-		ev.Name = shortName
+	if name == "" {
+		name = shortName
 	}
-	return ev
+	return name, mfg, uuids
 }
 
 func appendUUIDs(dst *[]string, val []byte, step int) {
@@ -259,54 +283,8 @@ func (a *app) dispatchControl(req controlReq) controlResp {
 			)
 		}
 		return controlResp{OK: true}
-	case "bonds":
-		adp := a.firstAdapter()
-		if adp == nil {
-			return controlResp{OK: false, Error: "no adapter"}
-		}
-		var bonds []string
-		if bl, ok := adp.(bondLister); ok {
-			for _, addr := range bl.Bonds() {
-				bonds = append(bonds, ble.FormatMAC(addr))
-			}
-		}
-		return controlResp{OK: true, Bonds: bonds}
-	case "pair":
-		adp := a.firstAdapter()
-		if adp == nil {
-			return controlResp{OK: false, Error: "no adapter"}
-		}
-		addr, err := ble.ParseMAC(req.Address)
-		if err != nil {
-			return controlResp{OK: false, Error: err.Error()}
-		}
-		addrType := uint32(ble.AddrPublic)
-		if req.AddressType != nil {
-			addrType = *req.AddressType
-		}
-		conn, err := adp.Connect(addr, addrType, ble.Events{})
-		if err != nil {
-			return controlResp{OK: false, Error: err.Error()}
-		}
-		err = conn.Pair()
-		_ = conn.Disconnect()
-		if err != nil {
-			return controlResp{OK: false, Error: err.Error()}
-		}
-		return controlResp{OK: true}
-	case "unpair":
-		adp := a.firstAdapter()
-		if adp == nil {
-			return controlResp{OK: false, Error: "no adapter"}
-		}
-		addr, err := ble.ParseMAC(req.Address)
-		if err != nil {
-			return controlResp{OK: false, Error: err.Error()}
-		}
-		if err := adp.Unpair(addr); err != nil {
-			return controlResp{OK: false, Error: err.Error()}
-		}
-		return controlResp{OK: true}
+	case "seen":
+		return controlResp{OK: true, Seen: a.listSeen(time.Now())}
 	default:
 		return controlResp{OK: false, Error: "unknown command"}
 	}

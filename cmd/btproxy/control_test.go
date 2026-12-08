@@ -99,48 +99,20 @@ func TestControlSocket(t *testing.T) {
 		t.Fatalf("expected error on unknown cmd, got %+v", r)
 	}
 
-	// Test pair -> bonds -> unpair -> bonds.
-	if r := send(`{"cmd":"pair","address":"AA:BB:CC:DD:EE:01","address_type":1}`); !r.OK {
-		t.Fatalf("pair failed: %+v", r)
-	}
-	if r := send(`{"cmd":"bonds"}`); !r.OK || len(r.Bonds) != 1 || r.Bonds[0] != "AA:BB:CC:DD:EE:01" {
-		t.Fatalf("bonds after pair unexpected: %+v", r)
-	}
-	if r := send(`{"cmd":"unpair","address":"AA:BB:CC:DD:EE:01"}`); !r.OK {
-		t.Fatalf("unpair failed: %+v", r)
-	}
-	if r := send(`{"cmd":"bonds"}`); !r.OK || len(r.Bonds) != 0 {
-		t.Fatalf("bonds after unpair unexpected: %+v", r)
-	}
-
-	// Test subscribe on a dedicated connection.
-	sub, err := net.Dial("unix", sock)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer sub.Close()
-	if _, err := sub.Write([]byte(`{"cmd":"subscribe"}` + "\n")); err != nil {
-		t.Fatal(err)
-	}
-	r := bufio.NewReader(sub)
-	line, err := r.ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ack controlResp
-	if err := json.Unmarshal(line, &ack); err != nil || !ack.OK {
-		t.Fatalf("subscribe ack unexpected: %q err=%v", line, err)
-	}
-	_ = sub.SetReadDeadline(time.Now().Add(3 * time.Second))
-	evLine, err := r.ReadBytes('\n')
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ev controlEvent
-	if err := json.Unmarshal(evLine, &ev); err != nil {
-		t.Fatal(err)
-	}
-	if ev.Event != "adv" || ev.Address != "AA:BB:CC:DD:EE:01" || ev.Name != "fake" || !ev.Connectable || ev.Manufacturer == nil || *ev.Manufacturer != 0xffff {
-		t.Fatalf("unexpected adv event: %+v", ev)
+	// Passive seen cache populated from fake.Adapter without any explicit scan command.
+	deadline := time.Now().Add(3 * time.Second)
+	for {
+		r := send(`{"cmd":"seen"}`)
+		if r.OK && len(r.Seen) > 0 {
+			d := r.Seen[0]
+			if d.Address != "AA:BB:CC:DD:EE:01" || d.Name != "fake" || !d.Connectable || d.Manufacturer != 0xffff {
+				t.Fatalf("unexpected seen device: %+v", d)
+			}
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for passive seen device")
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 }
