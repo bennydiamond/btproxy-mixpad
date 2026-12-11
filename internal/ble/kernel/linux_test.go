@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
@@ -48,8 +49,9 @@ func TestIsBluetoothd(t *testing.T) {
 	}
 }
 
-// mgmtPeer is a management socket whose kernel end is the test.
-func mgmtPeer(t *testing.T) (*mgmtSocket, *os.File) {
+// mgmtPeer is a management socket whose kernel end is the test. wrap, if given, stands between the socket and its
+// file, and is in place before the socket starts reading.
+func mgmtPeer(t *testing.T, wrap ...func(*os.File) io.ReadWriteCloser) (*mgmtSocket, *os.File) {
 	t.Helper()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -57,6 +59,9 @@ func mgmtPeer(t *testing.T) (*mgmtSocket, *os.File) {
 	}
 	m := newMgmtSocket(os.NewFile(uintptr(fds[0]), "mgmt"), 0, func(uint16, []byte) {})
 	peer := os.NewFile(uintptr(fds[1]), "peer")
+	for _, w := range wrap {
+		m.f = w(m.f.(*os.File))
+	}
 	go m.read()
 	t.Cleanup(func() { peer.Close(); m.Close() })
 	return m, peer
@@ -155,21 +160,28 @@ func TestMgmtStatusWithoutAddress(t *testing.T) {
 }
 
 // zeroWrite is a management socket of Linux before 4.6 for a command it does not know: the write sends nothing and
-// returns 0, which Go reports as unexpected EOF.
-type zeroWrite struct{ *os.File }
+// returns 0, which Go reports as unexpected EOF. written is closed at the first write.
+type zeroWrite struct {
+	*os.File
+	written chan struct{}
+	once    *sync.Once
+}
 
-func (zeroWrite) Write([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func (z zeroWrite) Write([]byte) (int, error) {
+	z.once.Do(func() { close(z.written) })
+	return 0, io.ErrUnexpectedEOF
+}
 
 // The kernel still answers such a command with Command Status (Unknown Command), so that the caller can fall back.
 func TestMgmtUnknownCommandOnOldKernel(t *testing.T) {
-	m, peer := mgmtPeer(t)
-	m.f = zeroWrite{m.f.(*os.File)}
+	z := zeroWrite{written: make(chan struct{}), once: new(sync.Once)}
+	m, peer := mgmtPeer(t, func(f *os.File) io.ReadWriteCloser { z.File = f; return z })
 	ch := make(chan error, 1)
 	go func() {
 		_, err := m.Command(opAddAdvMonitor, nil, 5*time.Second)
 		ch <- err
 	}()
-	time.Sleep(30 * time.Millisecond)
+	<-z.written // the command waits for its reply from here on
 	status(t, peer, opAddAdvMonitor, mgmtStatusUnknownCommand)
 	if err := <-ch; !isStatus(err, mgmtStatusUnknownCommand) {
 		t.Errorf("got %v", err)
