@@ -4,6 +4,7 @@
 package jsonx
 
 import (
+	"bytes"
 	"fmt"
 	"slices"
 	"strconv"
@@ -126,7 +127,7 @@ func (p *parser) value() (Value, error) {
 		text string
 		kind Kind
 	}{{"true", Bool}, {"false", Bool}, {"null", Null}} {
-		if strings.HasPrefix(string(p.b[p.i:]), lit.text) {
+		if bytes.HasPrefix(p.b[p.i:], []byte(lit.text)) {
 			p.i += len(lit.text)
 			return Value{Kind: lit.kind, Text: lit.text}, nil
 		}

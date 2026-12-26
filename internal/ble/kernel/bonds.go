@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
+	"github.com/yuzi-co/btproxy/internal/fsx"
 	"github.com/yuzi-co/btproxy/internal/jsonx"
 )
 
@@ -89,7 +90,11 @@ func (s *bondStore) save() error {
 	if err != nil {
 		return err
 	}
-	return os.Rename(f.Name(), s.path)
+	if err := os.Rename(f.Name(), s.path); err != nil {
+		return err
+	}
+	// A device whose new key was lost to a power cut would have to pair again.
+	return fsx.SyncDir(filepath.Dir(s.path))
 }
 
 // sameKey compares the part of a stored key that identifies it: for an LTK the address, its type and the role,

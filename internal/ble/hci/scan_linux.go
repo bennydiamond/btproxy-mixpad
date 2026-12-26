@@ -71,6 +71,9 @@ func ApplyScan(index uint16, enable, active bool, interval, window time.Duration
 	return nil
 }
 
+// cmdCompleteTimeout bounds the wait for a command the controller answers at once.
+const cmdCompleteTimeout = cmdStatusTimeout
+
 func sendScanCmd(fd int, op uint16, pkt []byte, ignoreDisallowed bool) error {
 	if err := unix.SetsockoptString(fd, unix.SOL_HCI, hciFilterOpt, string(cmdCompleteFilter(op))); err != nil {
 		return fmt.Errorf("HCI filter: %w", err)

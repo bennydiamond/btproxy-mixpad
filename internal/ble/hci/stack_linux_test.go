@@ -18,7 +18,7 @@ func ctrlOpen(comm string) []byte {
 	p = append(p, byte(len(name)))
 	p = append(p, name...)
 	b := binary.LittleEndian.AppendUint16(nil, 14) // HCI_MON_CTRL_OPEN, as seen from a real kernel
-	b = binary.LittleEndian.AppendUint16(b, hciDevNone)
+	b = binary.LittleEndian.AppendUint16(b, DevNone)
 	b = binary.LittleEndian.AppendUint16(b, uint16(len(p)))
 	return append(b, p...)
 }

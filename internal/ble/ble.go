@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -119,6 +120,17 @@ type Service struct {
 	UUID            UUID
 	Handle          uint16
 	Characteristics []Characteristic
+}
+
+// SortServices orders services, characteristics and descriptors by handle, as an ESP32 lists them.
+func SortServices(s []Service) {
+	slices.SortFunc(s, func(a, b Service) int { return int(a.Handle) - int(b.Handle) })
+	for _, svc := range s {
+		slices.SortFunc(svc.Characteristics, func(a, b Characteristic) int { return int(a.Handle) - int(b.Handle) })
+		for _, ch := range svc.Characteristics {
+			slices.SortFunc(ch.Descriptors, func(a, b Descriptor) int { return int(a.Handle) - int(b.Handle) })
+		}
+	}
 }
 
 // Conn is an active connection to a peripheral.
@@ -242,6 +254,26 @@ type AdvertSourcer interface {
 type ScanSettinger interface {
 	// ScanSetting names how the adapter scans, for a person to read.
 	ScanSetting() string
+}
+
+// AdvRadio is the controller side of advertising: the three commands one burst needs, in the order they are
+// called. Interval is in Bluetooth's 0.625 ms units. Every call returns once the controller has answered, and
+// is made one burst at a time. It is the shape internal/bleadv sends through, kept here so an adapter can
+// offer a radio without this package depending on the scheduler.
+type AdvRadio interface {
+	// SetParams sets the advertising parameters, for the legacy, non-connectable advertising the payloads
+	// of the ble_adv integration are made for.
+	SetParams(interval uint16) error
+	// SetData sets the payload advertised from now on.
+	SetData(payload []byte) error
+	// SetEnabled starts or stops advertising.
+	SetEnabled(on bool) error
+}
+
+// AdvRadioer is implemented by adapters that can advertise on their own, as the ble_adv proxy does for Home
+// Assistant. A nil radio with a nil error means this adapter cannot here, and the proxy serves without it.
+type AdvRadioer interface {
+	AdvRadio() (AdvRadio, error)
 }
 
 var (

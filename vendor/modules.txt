@@ -15,13 +15,13 @@ github.com/saltosystems/winrt-go/internal/kernel32
 github.com/saltosystems/winrt-go/windows/foundation
 github.com/saltosystems/winrt-go/windows/foundation/collections
 github.com/saltosystems/winrt-go/windows/storage/streams
-# golang.org/x/crypto v0.59.0
+# golang.org/x/crypto v0.61.0
 ## explicit; go 1.26.0
 golang.org/x/crypto/chacha20
 golang.org/x/crypto/chacha20poly1305
 golang.org/x/crypto/internal/alias
 golang.org/x/crypto/internal/poly1305
-# golang.org/x/sys v0.50.0
+# golang.org/x/sys v0.51.0
 ## explicit; go 1.26.0
 golang.org/x/sys/cpu
 golang.org/x/sys/unix

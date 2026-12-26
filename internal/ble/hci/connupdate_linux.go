@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"sync"
 	"time"
 	"unsafe"
 
@@ -28,7 +29,6 @@ const (
 	hciFilterOpt         = 2  // HCI_FILTER, at level SOL_HCI
 	hciFilterLen         = 16 // struct hci_ufilter with its padding; Linux 6.12 refuses a shorter one, 6.6 took it
 	evCmdStatus          = 0x0f
-	evLEMeta             = 0x3e
 	leConnUpdateComplete = 0x03   // LE Meta subevent
 	opLEConnUpdate       = 0x2013 // OGF 0x08 (LE), OCF 0x0013
 	leLink               = 0x80   // LE_LINK, the connection type HCIGETCONNINFO looks up
@@ -47,51 +47,19 @@ func hciGetConnInfo() uintptr {
 }
 
 // ConnUpdate sends LE Connection Update for the connection to addr on the controller with the given index, and waits
-// for the controller's Command Status. The completion event is only logged.
+// for the controller's Command Status. The completion event is only logged. A hold on the connection
+// (HoldConnParams) ends: the caller's parameters stand from now on.
 func ConnUpdate(index uint16, addr uint64, p ble.ConnParams, log *logx.Logger) error {
-	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.BTPROTO_HCI)
-	if err != nil {
-		return fmt.Errorf("HCI socket: %w", err)
+	if releaseHold(index, addr) {
+		log.Info("connection parameters no longer held: a client sets its own", "addr", ble.FormatMAC(addr))
 	}
-	ok := false
-	defer func() {
-		if !ok {
-			unix.Close(fd)
-		}
-	}()
-	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: index, Channel: unix.HCI_CHANNEL_RAW}); err != nil {
-		return fmt.Errorf("bind HCI socket: %w", err)
-	}
-	handle, err := connHandle(fd, addr)
+	fd, handle, err := sendConnUpdate(index, addr, p)
 	if err != nil {
 		return err
 	}
-	if err := unix.SetsockoptString(fd, unix.SOL_HCI, hciFilterOpt, string(hciFilter())); err != nil {
-		return fmt.Errorf("HCI filter: %w", err)
-	}
-	if _, err := unix.Write(fd, connUpdateCmd(handle, p)); err != nil {
-		if errors.Is(err, unix.EPERM) {
-			err = fmt.Errorf("%w (needs CAP_NET_RAW)", err)
-		}
-		return fmt.Errorf("send LE Connection Update: %w", err)
-	}
-	buf := make([]byte, 260)
-	deadline := time.Now().Add(cmdStatusTimeout)
-	for {
-		n, err := readUntil(fd, buf, deadline)
-		if err != nil {
-			return fmt.Errorf("waiting for the controller: %w", err)
-		}
-		if st, isStatus := cmdStatus(buf[:n]); isStatus {
-			if st != 0 {
-				return fmt.Errorf("controller refused LE Connection Update: HCI status %#02x", st)
-			}
-			break
-		}
-	}
-	ok = true
 	go func() {
 		defer unix.Close(fd)
+		buf := make([]byte, 260)
 		deadline := time.Now().Add(completionTimeout)
 		for {
 			n, err := readUntil(fd, buf, deadline)
@@ -113,6 +81,81 @@ func ConnUpdate(index uint16, addr uint64, p ble.ConnParams, log *logx.Logger) e
 	return nil
 }
 
+// sendConnUpdate sends LE Connection Update for the connection to addr and waits for the controller's Command
+// Status. Once the controller took the command, it returns the socket it was sent on, which also gets LE Meta
+// events, and the connection's handle.
+func sendConnUpdate(index uint16, addr uint64, p ble.ConnParams) (fd int, handle uint16, err error) {
+	fd, err = openRaw(index)
+	if err != nil {
+		return -1, 0, err
+	}
+	ok := false
+	defer func() {
+		if !ok {
+			unix.Close(fd)
+		}
+	}()
+	if handle, err = connHandle(fd, addr); err != nil {
+		return -1, 0, err
+	}
+	st, err := command(fd, hciFilter(), connUpdateCmd(handle, p), "LE Connection Update", cmdStatus)
+	if err != nil {
+		return -1, 0, err
+	}
+	if st != 0 {
+		return -1, 0, fmt.Errorf("controller refused LE Connection Update: HCI status %#02x", st)
+	}
+	ok = true
+	return fd, handle, nil
+}
+
+// openRaw opens a raw HCI socket on the controller with the given index.
+func openRaw(index uint16) (int, error) {
+	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.BTPROTO_HCI)
+	if err != nil {
+		return -1, fmt.Errorf("HCI socket: %w", err)
+	}
+	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: index, Channel: unix.HCI_CHANNEL_RAW}); err != nil {
+		unix.Close(fd)
+		return -1, fmt.Errorf("bind HCI socket: %w", err)
+	}
+	return fd, nil
+}
+
+// cmdMu serializes the raw commands from send until their answer. The answer is matched by opcode only, and every
+// raw socket sees it, so two LE Connection Updates at once could each take the other's status. One lock for all
+// controllers is enough: these commands are rare and answered at once. The completion of LE Connection Update is
+// matched by handle, so its wait needs no lock. The kernel may also send LE Connection Update, for a peripheral's
+// L2CAP parameter request; the lock cannot cover that, and its status may be taken for ours.
+var cmdMu sync.Mutex
+
+// command sets filter on the raw HCI socket fd, sends the command packet cmd, called name in errors, and reads
+// events until answer finds the controller's, whose status it returns.
+func command(fd int, filter, cmd []byte, name string, answer func([]byte) (byte, bool)) (byte, error) {
+	cmdMu.Lock()
+	defer cmdMu.Unlock()
+	if err := unix.SetsockoptString(fd, unix.SOL_HCI, hciFilterOpt, string(filter)); err != nil {
+		return 0, fmt.Errorf("HCI filter: %w", err)
+	}
+	if _, err := unix.Write(fd, cmd); err != nil {
+		if errors.Is(err, unix.EPERM) {
+			err = fmt.Errorf("%w (needs CAP_NET_RAW)", err)
+		}
+		return 0, fmt.Errorf("send %s: %w", name, err)
+	}
+	buf := make([]byte, 260)
+	deadline := time.Now().Add(cmdStatusTimeout)
+	for {
+		n, err := readUntil(fd, buf, deadline)
+		if err != nil {
+			return 0, fmt.Errorf("waiting for the controller: %w", err)
+		}
+		if st, ok := answer(buf[:n]); ok {
+			return st, nil
+		}
+	}
+}
+
 // connHandle looks up the controller's handle for the LE connection to addr.
 func connHandle(fd int, addr uint64) (uint16, error) {
 	// struct hci_conn_info_req (bdaddr, type, padded to 8) followed by struct hci_conn_info, which starts
@@ -122,7 +165,7 @@ func connHandle(fd int, addr uint64) (uint16, error) {
 	req[6], req[7] = leLink, 0
 	_, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(fd), hciGetConnInfo(), uintptr(unsafe.Pointer(&req[0])))
 	if errno == unix.ENOENT {
-		return 0, fmt.Errorf("no LE connection to %s in the kernel", ble.FormatMAC(addr))
+		return 0, fmt.Errorf("%w: no LE connection to %s in the kernel", ble.ErrNotConnected, ble.FormatMAC(addr))
 	}
 	if errno != 0 {
 		return 0, fmt.Errorf("HCIGETCONNINFO: %w", errno)
@@ -136,7 +179,7 @@ func hciFilter() []byte {
 	b := make([]byte, hciFilterLen)
 	binary.NativeEndian.PutUint32(b[0:], 1<<hciEventPkt)
 	binary.NativeEndian.PutUint32(b[4:], 1<<evCmdStatus)
-	binary.NativeEndian.PutUint32(b[8:], 1<<(evLEMeta-32))
+	binary.NativeEndian.PutUint32(b[8:], 1<<(evtLEMeta-32))
 	binary.LittleEndian.PutUint16(b[12:], opLEConnUpdate)
 	return b
 }
@@ -162,7 +205,7 @@ func cmdStatus(b []byte) (status byte, ok bool) {
 // connUpdateDone parses an LE Connection Update Complete event for handle. The parameters in effect come
 // back with the interval in MinInterval and MaxInterval.
 func connUpdateDone(b []byte, handle uint16) (status byte, p ble.ConnParams, ok bool) {
-	if len(b) < 13 || b[0] != hciEventPkt || b[1] != evLEMeta || b[3] != leConnUpdateComplete ||
+	if len(b) < 13 || b[0] != hciEventPkt || b[1] != evtLEMeta || b[3] != leConnUpdateComplete ||
 		binary.LittleEndian.Uint16(b[5:])&0x0fff != handle {
 		return 0, p, false
 	}
@@ -172,12 +215,14 @@ func connUpdateDone(b []byte, handle uint16) (status byte, p ble.ConnParams, ok 
 	return b[4], p, true
 }
 
-// readUntil reads one packet, giving up at deadline.
+var errTimedOut = errors.New("timed out")
+
+// readUntil reads one packet, giving up at deadline with errTimedOut.
 func readUntil(fd int, buf []byte, deadline time.Time) (int, error) {
 	for {
 		left := time.Until(deadline)
 		if left <= 0 {
-			return 0, errors.New("timed out")
+			return 0, errTimedOut
 		}
 		tv := unix.NsecToTimeval(left.Nanoseconds())
 		if err := unix.SetsockoptTimeval(fd, unix.SOL_SOCKET, unix.SO_RCVTIMEO, &tv); err != nil {

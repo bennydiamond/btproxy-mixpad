@@ -1,0 +1,4 @@
+go test fuzz v1
+string("uuid:00010000")
+string("")
+bool(false)

@@ -52,8 +52,11 @@ func (c *attClient) discover() ([]ble.Service, error) {
 	}
 	var groups []group
 	for _, kind := range []uint16{uuidPrimary, uuidSecondary} {
-		start := uint16(1)
-		for {
+		// The groups must go up and not overlap, within a response and from one to the next, which caps them
+		// at one per handle. The int keeps the bound from wrapping after 0xffff, as in findInfo.
+		next := 1
+		for next <= 0xffff {
+			start := uint16(next)
 			req := binary.LittleEndian.AppendUint16([]byte{opReadGroupReq}, start)
 			req = binary.LittleEndian.AppendUint16(req, 0xffff)
 			req = binary.LittleEndian.AppendUint16(req, kind)
@@ -72,20 +75,15 @@ func (c *attClient) discover() ([]ble.Service, error) {
 			if err != nil {
 				return nil, fmt.Errorf("service discovery: %w", err)
 			}
-			last := start
 			for off := 0; off < len(entries); off += size {
 				e := entries[off : off+size]
 				h, end := binary.LittleEndian.Uint16(e), binary.LittleEndian.Uint16(e[2:])
-				if h < start || end < h {
+				if int(h) < next || end < h {
 					return nil, fmt.Errorf("service discovery: bad handles %#x to %#x", h, end)
 				}
 				groups = append(groups, group{ble.Service{UUID: ble.UUIDFromLE(e[4:]), Handle: h}, end})
-				last = end
+				next = int(end) + 1
 			}
-			if last == 0xffff {
-				break
-			}
-			start = last + 1
 		}
 	}
 	sort.Slice(groups, func(i, j int) bool { return groups[i].svc.Handle < groups[j].svc.Handle })
@@ -104,8 +102,10 @@ func (c *attClient) discover() ([]ble.Service, error) {
 func (c *attClient) discoverChars(first, end uint16) ([]ble.Characteristic, error) {
 	var chars []ble.Characteristic
 	var decls []uint16
-	start := first
-	for start <= end {
+	// The declarations must go up, within a response and from one to the next, as the services do.
+	next := int(first)
+	for next <= int(end) {
+		start := uint16(next)
 		req := binary.LittleEndian.AppendUint16([]byte{opReadTypeReq}, start)
 		req = binary.LittleEndian.AppendUint16(req, end)
 		req = binary.LittleEndian.AppendUint16(req, uuidCharacteristic)
@@ -120,11 +120,10 @@ func (c *attClient) discoverChars(first, end uint16) ([]ble.Characteristic, erro
 		if err != nil {
 			return nil, fmt.Errorf("characteristic discovery: %w", err)
 		}
-		last := start
 		for off := 0; off < len(entries); off += size {
 			e := entries[off : off+size]
 			decl := binary.LittleEndian.Uint16(e)
-			if decl < start || decl > end {
+			if int(decl) < next || decl > end {
 				return nil, fmt.Errorf("characteristic discovery: bad handle %#x", decl)
 			}
 			u := ble.UUIDFromLE(e[5:])
@@ -134,12 +133,8 @@ func (c *attClient) discoverChars(first, end uint16) ([]ble.Characteristic, erro
 			if s, ok := u.Short(); ok && s == uuidServiceChanged {
 				c.serviceChanged.Store(uint32(value))
 			}
-			last = decl
+			next = int(decl) + 1
 		}
-		if last == 0xffff {
-			break
-		}
-		start = last + 1
 	}
 	for i := range chars {
 		last := end

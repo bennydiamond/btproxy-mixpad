@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"runtime/pprof"
 	"slices"
 	"strings"
@@ -43,11 +44,12 @@ type fakeKernel struct {
 	dials    atomic.Int32
 	dialSecs []bool
 
-	emit func(ble.Advert)
-	mon  *fakeMonitor
+	mon *fakeMonitor
 
 	chanMaps []ble.ChannelMap // channel classifications sent
 	chanErr  error
+
+	radio *fakeRadio // the advertising radio handed out
 
 	hciScans []hciScanCall
 	hciErr   error
@@ -57,6 +59,8 @@ type hciScanCall struct {
 	enable, active   bool
 	interval, window time.Duration
 }
+
+func isWindows() bool { return runtime.GOOS == "windows" }
 
 func newFakeKernel() *fakeKernel {
 	return &fakeKernel{params: map[uint16][][]byte{}, fail: map[uint16]byte{}, hang: map[uint16]bool{}}
@@ -162,6 +166,46 @@ func (k *fakeKernel) setChannels(_ uint16, m ble.ChannelMap) error {
 	}
 	k.chanMaps = append(k.chanMaps, m)
 	return k.chanErr
+}
+
+// fakeRadio is the advertising radio of a controller that takes what it is given.
+type fakeRadio struct {
+	mu      sync.Mutex
+	params  []uint16
+	data    [][]byte
+	enabled []bool
+	refuse  error
+}
+
+func (r *fakeRadio) SetParams(interval uint16) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.refuse != nil {
+		return r.refuse
+	}
+	r.params = append(r.params, interval)
+	return nil
+}
+
+func (r *fakeRadio) SetData(payload []byte) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.data = append(r.data, append([]byte(nil), payload...))
+	return nil
+}
+
+func (r *fakeRadio) SetEnabled(on bool) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.enabled = append(r.enabled, on)
+	return nil
+}
+
+func (k *fakeKernel) openAdvRadio(uint16) (ble.AdvRadio, error) {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	k.radio = &fakeRadio{}
+	return k.radio, nil
 }
 
 func (k *fakeKernel) channelMaps() []ble.ChannelMap {
@@ -600,6 +644,46 @@ func TestConnectGoesAheadIfPauseIsLate(t *testing.T) {
 	connectSeeing(t, k, a)
 }
 
+// A connect queued behind another must hold scanning off for its own dial, however long it waited for its turn.
+func TestPauseLimitCountsFromDial(t *testing.T) {
+	const limit = 300 * time.Millisecond
+	k := newFakeKernel()
+	a := openTest(t, k, func(o *Options) { o.PauseOnConnect = true; o.pauseLimit = limit })
+	first, second := &fakeSocket{peripheral: heartRate()}, &fakeSocket{peripheral: heartRate()}
+	t.Cleanup(func() { first.Close(); second.Close() })
+	entered, release := make(chan struct{}), make(chan struct{})
+	var pausedInSecond atomic.Bool
+	k.dial = func(bool) (socket, error) {
+		if k.dials.Load() == 1 {
+			close(entered)
+			<-release
+			return first, nil
+		}
+		pausedInSecond.Store(a.pause.Paused())
+		return second, nil
+	}
+	done := make(chan error, 2)
+	go func() {
+		_, err := a.Connect(testPeer, ble.AddrPublic, ble.Events{})
+		done <- err
+	}()
+	<-entered
+	go func() {
+		_, err := a.Connect(testPeer+1, ble.AddrPublic, ble.Events{})
+		done <- err
+	}()
+	time.Sleep(limit + limit/2) // the second connect waits its turn past the limit
+	close(release)
+	for range 2 {
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !pausedInSecond.Load() {
+		t.Error("scanning resumed during the second connect's dial")
+	}
+}
+
 func TestPair(t *testing.T) {
 	k := newFakeKernel()
 	a := openTest(t, k, nil)
@@ -650,6 +734,21 @@ func ltkEvent(addr uint64, hint byte) []byte {
 		b[i] = byte(i)
 	}
 	return b
+}
+
+// A save syncs the directory after the rename, which must not fail where a directory cannot be synced, as on
+// Windows.
+func TestBondSaveSyncsDirectory(t *testing.T) {
+	s, err := openBonds(t.TempDir(), testMAC)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.putLTK(ltkEvent(testPeer, 1)[1:]); err != nil {
+		t.Fatal(err)
+	}
+	if !s.has(testPeer) {
+		t.Error("no key")
+	}
 }
 
 func TestBondsStoredAndLoaded(t *testing.T) {

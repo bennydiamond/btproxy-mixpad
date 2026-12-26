@@ -252,6 +252,31 @@ func TestDecoderShortFragment(t *testing.T) {
 	}
 }
 
+// A fragmented advertisement whose last fragment never comes does not swallow the device's next advertisement.
+func TestDecoderLostFragment(t *testing.T) {
+	var got []ble.Advert
+	d := decoder{emit: keep(&got)}
+	now := time.Unix(1000, 0)
+	name := []byte{5, 0x09, 'A', 'b', 'c', 'd'}
+	const more, complete = 1 << 5, 0
+	// Each fragment waits fragFor for the next, so these continue the first.
+	d.event(event(subLEExtAdvReport, extReport(more, 1, "c00000000001", 0xc0, name)), now)
+	for range 2 {
+		now = now.Add(fragFor * 3 / 4)
+		d.event(event(subLEExtAdvReport, extReport(more, 1, "c00000000001", 0xc0, make([]byte, 30))), now)
+	}
+	if len(got) != 1 {
+		t.Fatalf("%d advertisements from one fragmented, want 1: %+v", len(got), got)
+	}
+	// The last fragment is lost.
+	now = now.Add(fragFor)
+	d.event(event(subLEExtAdvReport, extReport(complete, 1, "c00000000001", 0xc0, name)), now)
+	d.event(event(subLEExtAdvReport, extReport(more, 1, "c00000000001", 0xc0, name)), now.Add(fragFor))
+	if len(got) != 3 {
+		t.Fatalf("%d advertisements, want 3: %+v", len(got), got)
+	}
+}
+
 // runFilter interprets the instructions filterProg uses.
 func runFilter(prog []insn, pkt []byte) uint32 {
 	var acc uint32

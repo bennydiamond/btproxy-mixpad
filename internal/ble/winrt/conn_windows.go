@@ -337,7 +337,7 @@ func (c *conn) discover(mode bluetooth.BluetoothCacheMode) error {
 	if err != nil {
 		return err
 	}
-	sortServices(c.services)
+	ble.SortServices(c.services)
 	return nil
 }
 
@@ -424,12 +424,23 @@ func (c *conn) discoverChar(ch *gatt.GattCharacteristic, mode bluetooth.Bluetoot
 			return nil
 		})
 	})
-	if err != nil {
+	if err := descriptorsErr(err); err != nil {
 		return info, fmt.Errorf("descriptors of %s: %w", info.UUID, err)
 	}
 	// Only now: on an error the caller releases ch, so free must not find it here and release it again.
 	c.chars[h] = &char{c: ch, props: info.Properties}
 	return info, nil
+}
+
+// descriptorsErr is what the descriptor discovery of one characteristic fails discovery with. AccessDenied there
+// closes only that characteristic's descriptors, not the service: it is listed without them and the service's
+// other characteristics still follow, where passing it on would cut the service short and Home Assistant would
+// cache that truncated database.
+func descriptorsErr(err error) error {
+	if errors.Is(err, errAccessDenied) {
+		return nil
+	}
+	return err
 }
 
 // eachItem calls fn for every element of a vector view; fn owns the element.

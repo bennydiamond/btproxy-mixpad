@@ -32,6 +32,21 @@ func TestATTError(t *testing.T) {
 	}
 }
 
+// AccessDenied on one characteristic's descriptors lists it without them; any other failure still fails discovery.
+func TestDescriptorsErr(t *testing.T) {
+	if err := descriptorsErr(errAccessDenied); err != nil {
+		t.Errorf("AccessDenied: %v", err)
+	}
+	if err := descriptorsErr(nil); err != nil {
+		t.Errorf("success: %v", err)
+	}
+	for _, err := range []error{errUnreachable, errProtocol, attError(0x05), errTimeout} {
+		if descriptorsErr(err) != err {
+			t.Errorf("%v tolerated", err)
+		}
+	}
+}
+
 // The address is claimed once; a second connect to it fails until the first releases.
 func TestClaimAddress(t *testing.T) {
 	a := testAdapter(t)

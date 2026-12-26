@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -66,10 +67,8 @@ func dataDir() string {
 func makeConfigDir(path string) error { return os.MkdirAll(filepath.Dir(path), 0o755) }
 
 // protectFile gives a file a DACL for this process's user and SYSTEM only, not inherited from its directory:
-// Windows ignores the mode os.OpenFile is given. The user, not the owner: a file an elevated btproxy creates
-// (uninstalling the service) belongs to administrators, which the user's own btproxy is not. The service's
-// files keep what %ProgramData%\btproxy gives them (SYSTEM, administrators, and reading for the user who
-// controls it), which install set.
+// Windows ignores the mode os.OpenFile is given. The service's files keep what %ProgramData%\btproxy gives them
+// (SYSTEM, administrators, and reading for the user who controls it), which install set.
 func protectFile(path string) error {
 	if inService {
 		return nil
@@ -78,6 +77,13 @@ func protectFile(path string) error {
 	if err != nil {
 		return err
 	}
+	return protectFileFor(path, sid)
+}
+
+// protectFileFor gives a file a DACL for the user sid and SYSTEM only. The user, not the owner: a file an
+// elevated btproxy creates (uninstalling the service) belongs to administrators, which the user's own btproxy
+// is not.
+func protectFileFor(path, sid string) error {
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + sid + ")(A;;FA;;;SY)")
 	if err != nil {
 		return err
@@ -182,6 +188,24 @@ func waitExit(pid uint32, timeout time.Duration) {
 	}
 	defer windows.CloseHandle(h)
 	windows.WaitForSingleObject(h, uint32(timeout/time.Millisecond))
+}
+
+// settingsURL is the page's address to open in a browser, "" while it does not serve.
+func (a *app) settingsURL() string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.uiAddr == "" {
+		return ""
+	}
+	host, port, _ := net.SplitHostPort(a.uiAddr)
+	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
+		host = "127.0.0.1"
+	}
+	u := "http://" + net.JoinHostPort(host, port) + "/"
+	if a.uiToken != "" {
+		u += "login?t=" + a.uiToken
+	}
+	return u
 }
 
 func startTray(a *app) {

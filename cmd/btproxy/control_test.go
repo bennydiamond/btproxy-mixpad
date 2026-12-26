@@ -53,7 +53,7 @@ func TestControlSocket(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	a.addNode("test", ctrl, ln, nil)
+	a.addNode(0, "test", ctrl, ln, nil)
 
 	sock := filepath.Join(t.TempDir(), "btproxy.sock")
 	if err := a.startControl(sock); err != nil {

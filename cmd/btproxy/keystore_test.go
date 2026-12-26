@@ -6,6 +6,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -63,7 +64,7 @@ func TestKeySetup(t *testing.T) {
 				t.Errorf("store %+v, want none", store)
 			case c.store == "file" && (store == nil || store.file != keyFile):
 				t.Errorf("store %+v, want the key file", store)
-			case c.store == "config" && (store == nil || store.config != config || store.file != ""):
+			case c.store == "config" && (store == nil || store.settings != a || store.file != ""):
 				t.Errorf("store %+v, want the settings file", store)
 			}
 		})
@@ -93,6 +94,69 @@ func TestKeyStoreFile(t *testing.T) {
 	}
 }
 
+// The settings and key files are replaced whole and readable by their owner only, with no temporary file left.
+// Whether the syncs keep them through a power cut cannot be tested here.
+func TestWritePrivate(t *testing.T) {
+	dir := t.TempDir()
+	config, key := filepath.Join(dir, "config.json"), filepath.Join(dir, "key")
+	raw := bytes.Repeat([]byte{4}, 32)
+	for range 2 { // the second write replaces the first
+		if err := saveConfig(config, map[string]string{"name": "btproxy-x"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := writeKeyFile(key, raw); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if m, err := loadConfig(config); err != nil || m["name"] != "btproxy-x" {
+		t.Fatalf("settings %v, %v", m, err)
+	}
+	if b, err := os.ReadFile(key); err != nil || string(b) != base64.StdEncoding.EncodeToString(raw)+"\n" {
+		t.Fatalf("key file %q, %v", b, err)
+	}
+	for _, path := range []string{config, key} {
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: mode %v, want 0600", path, fi.Mode().Perm())
+		}
+		if _, err := os.Stat(path + ".tmp"); !os.IsNotExist(err) {
+			t.Errorf("%s.tmp left behind: %v", path, err)
+		}
+	}
+}
+
+// With $BTPROXY_ENCRYPTION_KEY set, clearing the stored key is refused and the stored key kept: the restart would
+// otherwise come back with the environment's key, not without encryption as the client asked.
+func TestKeyStoreClearWithEnvKey(t *testing.T) {
+	if !api.Encryption {
+		t.Skip("built without encryption")
+	}
+	dir := t.TempDir()
+	keyFile := filepath.Join(dir, "key")
+	stored := bytes.Repeat([]byte{7}, 32)
+	if err := writeKeyFile(keyFile, stored); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("BTPROXY_ENCRYPTION_KEY", base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32)))
+	a := keyApp(t, "-encryption-provision", "-encryption-key-file", keyFile, "-config", "")
+	key, store, fixed, err := a.keySetup()
+	if err != nil || store == nil || fixed != "" || !bytes.Equal(key, stored) {
+		t.Fatalf("key %x, store %+v, fixed %q, err %v; want the key file's key, saved there", key, store, fixed, err)
+	}
+	if err := store.save(nil); err == nil {
+		t.Fatal("clearing accepted although the environment's key would take over")
+	}
+	if got, err := encryptionKey("", keyFile, "", false); err != nil || !bytes.Equal(got, stored) {
+		t.Fatalf("stored key %x, %v after a refused clear, want it kept", got, err)
+	}
+	if err := store.save(bytes.Repeat([]byte{4}, 32)); err != nil {
+		t.Fatalf("a new key refused: %v", err)
+	}
+}
+
 // A key saved to the settings file keeps the other settings.
 func TestKeyStoreConfig(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "config.json")
@@ -100,7 +164,7 @@ func TestKeyStoreConfig(t *testing.T) {
 		t.Fatal(err)
 	}
 	raw := bytes.Repeat([]byte{6}, 32)
-	s := &keyStore{config: path}
+	s := &keyStore{settings: keyApp(t, "-config", path)}
 	if err := s.save(raw); err != nil {
 		t.Fatal(err)
 	}
@@ -120,6 +184,31 @@ func TestKeyStoreConfig(t *testing.T) {
 	b, _ := os.ReadFile(path)
 	if strings.Contains(string(b), base64.StdEncoding.EncodeToString(raw)) {
 		t.Fatal("key still in the file")
+	}
+}
+
+// A settings page save in the second before the restart that applies a key from Home Assistant keeps the key:
+// the page sends back the key the proxy runs with, and builds on the file as the key left it.
+func TestKeyStoreConfigThenPageSave(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := saveConfig(path, map[string]string{"name": "btproxy-x"}); err != nil {
+		t.Fatal(err)
+	}
+	a := keyApp(t, "-config", path)
+	raw := bytes.Repeat([]byte{7}, 32)
+	if err := (&keyStore{settings: a}).save(raw); err != nil {
+		t.Fatal(err)
+	}
+	values := map[string]string{"name": "btproxy-y", "encryption-key": a.flagValue("encryption-key")}
+	if errs, _, err := (settingsPage{a}).Save(values); err != nil || len(errs) > 0 {
+		t.Fatalf("save: %v %v", errs, err)
+	}
+	m, err := loadConfig(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m["name"] != "btproxy-y" || m["encryption-key"] != base64.StdEncoding.EncodeToString(raw) {
+		t.Fatalf("settings %v", m)
 	}
 }
 

@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -55,6 +56,10 @@ func (linuxSystem) applyHCIScan(index uint16, enable, active bool, interval, win
 	return hci.ApplyScan(index, enable, active, interval, window)
 }
 
+func (linuxSystem) openAdvRadio(index uint16) (ble.AdvRadio, error) {
+	return hci.OpenAdvertiser(index)
+}
+
 func (linuxSystem) stackRunning() bool {
 	running, _ := StackRunning()
 	return running
@@ -89,7 +94,7 @@ func (linuxSystem) openMgmt(index uint16, onEvent func(uint16, []byte)) (mgmtCon
 	if err != nil {
 		return nil, explainNoBluetooth(err)
 	}
-	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: hciDevNone, Channel: unix.HCI_CHANNEL_CONTROL}); err != nil {
+	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: hci.DevNone, Channel: unix.HCI_CHANNEL_CONTROL}); err != nil {
 		unix.Close(fd)
 		if errors.Is(err, unix.EPERM) {
 			err = fmt.Errorf("%w (needs CAP_NET_ADMIN)", err)
@@ -216,7 +221,7 @@ func (m *mgmtSocket) read() {
 		op := binary.LittleEndian.Uint16(buf)
 		idx := binary.LittleEndian.Uint16(buf[2:])
 		size := int(binary.LittleEndian.Uint16(buf[4:]))
-		if 6+size > n || (idx != m.index && idx != hciDevNone) {
+		if 6+size > n || (idx != m.index && idx != hci.DevNone) {
 			continue
 		}
 		data := buf[6 : 6+size]
@@ -255,39 +260,48 @@ func (s *attSocket) Secure() error {
 	if err != nil {
 		return err
 	}
+	secure := false
 	var opErr error
 	cerr := raw.Control(func(fd uintptr) {
 		// The kernel refuses a request for security the link already has, with EINVAL.
-		if securityLevel(int(fd)) >= btSecurityMed {
-			return
+		if secure = securityLevel(int(fd)) >= btSecurityMed; !secure {
+			opErr = setSecurity(int(fd))
 		}
-		if opErr = setSecurity(int(fd)); opErr != nil {
-			return
-		}
-		deadline := time.Now().Add(secureTimeout)
-		for time.Now().Before(deadline) {
-			p := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
-			n, err := unix.Poll(p, pollStep)
-			if errors.Is(err, unix.EINTR) {
-				continue
-			}
-			if err != nil {
-				opErr = err
-				return
-			}
-			if n > 0 {
-				if p[0].Revents&(unix.POLLERR|unix.POLLHUP) != 0 {
-					opErr = ble.ErrNotConnected
-				}
-				return
-			}
-		}
-		opErr = errors.New("timed out encrypting the link")
 	})
 	if cerr != nil {
 		return cerr
 	}
-	return opErr
+	if secure || opErr != nil {
+		return opErr
+	}
+	return awaitWritable(raw, secureTimeout)
+}
+
+// awaitWritable waits for the socket to become writable, one poll step at a time. Close waits for every
+// Control call on the file to return, and must not wait for a pairing the peer has gone silent in.
+func awaitWritable(raw syscall.RawConn, timeout time.Duration) error {
+	for deadline := time.Now().Add(timeout); time.Now().Before(deadline); {
+		var revents int16
+		var opErr error
+		cerr := raw.Control(func(fd uintptr) {
+			p := []unix.PollFd{{Fd: int32(fd), Events: unix.POLLOUT}}
+			if _, err := unix.Poll(p, pollStep); err != nil && !errors.Is(err, unix.EINTR) {
+				opErr = err
+			}
+			revents = p[0].Revents
+		})
+		switch {
+		case cerr != nil: // closed
+			return fmt.Errorf("%w: %v", ble.ErrNotConnected, cerr)
+		case opErr != nil:
+			return opErr
+		case revents&(unix.POLLERR|unix.POLLHUP) != 0:
+			return ble.ErrNotConnected
+		case revents != 0:
+			return nil
+		}
+	}
+	return errors.New("timed out encrypting the link")
 }
 
 // Flush implements socket. What is written to an L2CAP socket stays charged to its send buffer until the
@@ -406,9 +420,24 @@ func bdaddr(addr uint64) [6]byte {
 	return a
 }
 
-var _ ble.ConnParamsSetter = (*Adapter)(nil)
+var (
+	_ ble.ConnParamsSetter = (*Adapter)(nil)
+	_ ble.ConnParamsHolder = (*Adapter)(nil)
+)
 
 // SetConnParams implements ble.ConnParamsSetter.
 func (a *Adapter) SetConnParams(addr uint64, p ble.ConnParams) error {
 	return hci.ConnUpdate(a.index, addr, p, a.log)
+}
+
+// HoldConnParams implements ble.ConnParamsHolder.
+func (a *Adapter) HoldConnParams(addr uint64, p ble.ConnParams) error {
+	return hci.HoldConnParams(a.index, addr, p, a.log)
+}
+
+// AdvRadio implements ble.AdvRadioer: the raw HCI channel this adapter advertises on, for Home Assistant's
+// ble_adv integration. It is opened on the controller the proxy already drives; a controller the kernel stack
+// owns elsewhere answers the commands anyway, which is why the backend refuses to run beside bluetoothd.
+func (a *Adapter) AdvRadio() (ble.AdvRadio, error) {
+	return a.sys.openAdvRadio(a.index)
 }

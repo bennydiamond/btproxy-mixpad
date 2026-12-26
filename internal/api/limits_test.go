@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -200,4 +201,43 @@ func TestWorkerLimit(t *testing.T) {
 	if !c.spawn(func() {}) {
 		t.Fatal("refused after the workers finished")
 	}
+}
+
+// garbage opens n connections to l that each send b and waits until the server has closed them all.
+func garbage(t *testing.T, l *pipeListener, n int, b []byte) {
+	t.Helper()
+	for range n {
+		c := l.dial(t)
+		c.Write(b)
+		c.SetReadDeadline(time.Now().Add(5 * time.Second))
+		if _, err := io.Copy(io.Discard, c); err != nil {
+			t.Fatalf("garbage connection: want it closed, got %v", err)
+		}
+	}
+}
+
+// warnings counts the warnings in a log.
+func warnings(logs *logBuffer) int { return strings.Count(logs.String(), "level=WARN") }
+
+// Connections that prove nothing and fail, as a host that floods the port with garbage makes them, warn at most
+// once a minute: each warning goes to the log, the Last problem sensor and the log subscribers. A client that
+// has set up still warns every time.
+func TestUnprovedFailuresWarnOnce(t *testing.T) {
+	var logs logBuffer
+	l := newPipeListener()
+	s := NewServer(Config{Name: "test"}, testAdapter{}, logx.New(&logs, logx.LevelInfo, nil))
+	go s.Serve(l)
+	t.Cleanup(func() { l.Close() })
+	garbage(t, l, 5, AppendFrame(nil, msgListEntitiesRequest, nil))      // message before Hello
+	garbage(t, l, 5, AppendFrame(nil, msgHelloRequest, []byte{0x0a, 5})) // bad message
+	garbage(t, l, 5, []byte("GET / HTTP/1.1\r\n\r\n"))                   // client dropped
+	if n := warnings(&logs); n != 1 {
+		t.Fatalf("15 garbage connections: %d warnings, want 1; log:\n%s", n, logs.String())
+	}
+	c := hello(t, l.dial(t))
+	c.Write(AppendFrame(nil, msgHelloRequest, []byte{0x0a, 5}))
+	if !closed(c) {
+		t.Fatal("bad message after Hello: want the client closed")
+	}
+	waitFor(t, "a warning for the client that set up", func() bool { return warnings(&logs) == 2 })
 }

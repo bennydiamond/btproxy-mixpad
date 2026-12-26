@@ -303,7 +303,7 @@ func showMenu(wnd uintptr) {
 		appendMenu(menu, mfString|mfGrayed, idStatus, serviceStatusText())
 	} else {
 		st, nodes := tray.app.status()
-		appendMenu(menu, mfString|mfGrayed, idStatus, statusText(st, len(nodes)))
+		appendMenu(menu, mfString|mfGrayed, idStatus, statusText(st, len(nodes), tray.app.blockedAddrs()))
 	}
 	appendMenu(menu, mfSeparator, 0, "")
 	if canInstall() {
@@ -384,23 +384,22 @@ func showMenu(wnd uintptr) {
 // switchService installs the service, or uninstalls it, with Windows asking for administrator rights, then
 // restarts the tray: as the service's controller, or as the proxy again.
 func switchService() {
+	sid, err := currentUserSID()
+	if err != nil {
+		messageBox("btproxy service: "+err.Error(), true)
+		return
+	}
 	var args []string
 	var question string
 	if tray.control {
-		args = append([]string{"-service", "uninstall"}, cmdlineFlags(tray.app, "service", "service-user")...)
+		args = switchArgs(tray.app, "uninstall", sid)
 		question = "Stop running btproxy as a service? The tray then runs it again, with the service's settings, " +
 			"while you are logged on. Windows asks for administrator rights."
 	} else {
-		sid, err := currentUserSID()
-		if err != nil {
-			messageBox("btproxy service: "+err.Error(), true)
-			return
-		}
-		args = append([]string{"-service", "install", "-service-user", sid}, cmdlineFlags(tray.app, "service", "service-user")...)
+		args = switchArgs(tray.app, "install", sid)
 		question = "Run btproxy as a Windows service? It then runs before anyone logs on, with these settings, " +
 			"and the tray controls it. Windows asks for administrator rights."
 	}
-	// This process's flags go too: -config is the settings file to copy from or back to.
 	if !confirm(question) {
 		return
 	}
@@ -415,6 +414,12 @@ func switchService() {
 		to = "the tray"
 	}
 	tray.app.stop("switching to "+to, true)
+}
+
+// switchArgs is the elevated btproxy's command line for switchService: cmd for this user, sid, with the
+// settings file to copy from or back to, and this process's other flags.
+func switchArgs(a *app, cmd, sid string) []string {
+	return append(elevatedServiceArgs(cmd, sid, a.configPath), cmdlineFlags(a, "service", "service-user", "config")...)
 }
 
 // confirm asks an OK/Cancel question.

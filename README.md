@@ -19,7 +19,8 @@ backend passes an end-to-end test with `aioesphomeapi`.
 - Connections with GATT read, write and notify, slot reporting and cache clearing; radio-level connect failures
   are retried and scanning pauses while connecting, as on an ESP32 ([Scanning](#scanning)).
 - Pairing and unpairing from Home Assistant ([Bonded devices](#bonded-devices)).
-- [Connection parameter](#connection-parameters) changes: exact on Linux, presets on Windows 11.
+- [Connection parameter](#connection-parameters) changes: exact on Linux, presets on Windows 11, and optionally the
+  proxy's own on every connection, for adapters that lose data at the interval a device asks for.
 - Active and passive scanning, mode changes from Home Assistant.
 - [Log streaming](#logs), diagnostic [sensors](#sensors), a scanning switch and restart buttons
   ([Controls](#controls)), and an [update entity](#updates) with the latest release.
@@ -51,7 +52,7 @@ GATT connections and discover over mDNS. "?" means not checked.
 | Retry of radio connect failures | yes | ? | yes |
 | Pairing, unpairing | yes (Just Works) | yes | no |
 | Cache clearing | yes, bonds kept | yes | reported, nothing cleared |
-| Connection parameters | Linux: exact; Windows 11: nearest preset | yes | no |
+| Connection parameters | Linux: exact, and can hold its own; Windows 11: nearest preset | yes | no |
 | API encryption | yes, off by default; Home Assistant can set the key if allowed | yes | no |
 | Diagnostic sensors | proxy statistics and health | general ones if added in YAML | no |
 | Controls in Home Assistant | scanning switch, restart buttons | if added in YAML | no |
@@ -96,7 +97,7 @@ what that covers.
 OpenWrt has packages and a signed feed: see [OpenWrt](#openwrt). Debian, Ubuntu, Raspberry Pi OS and Fedora have deb
 and rpm packages: see [Debian, Ubuntu and Fedora](#debian-ubuntu-and-fedora). Otherwise, download the archive for your platform
 from the [releases](https://github.com/yuzi-co/btproxy/releases) and unpack it (`tar xzf` on Linux, a `.zip` on
-Windows), then see [Deploy](#deploy) below. With Go 1.27.4 or newer: `go install github.com/yuzi-co/btproxy/cmd/btproxy@latest`. There is also a
+Windows), then see [Deploy](#deploy) below. With Go 1.27.5 or newer: `go install github.com/yuzi-co/btproxy/cmd/btproxy@latest`. There is also a
 [Docker image](#docker) for Linux hosts.
 
 ## Deploy
@@ -326,7 +327,7 @@ Or use [contrib/docker/compose.yaml](contrib/docker/compose.yaml). Flags go afte
 
 ## Build
 
-Needs Go 1.27.4 or newer.
+Needs Go 1.27.5 or newer.
 
 ```sh
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64  go build -trimpath -ldflags="-s -w" -o dist/btproxy-amd64  ./cmd/btproxy
@@ -371,6 +372,7 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-friendly-name` | the name | friendly name |
 | `-area` | | suggested area |
 | `-mac` | first interface MAC that is neither locally administered nor a hypervisor's | unique id Home Assistant keys the device on |
+| `-bt-mac` | the adapter's | Bluetooth address reported to Home Assistant, for an adapter without one |
 | `-update-check` | `true` | see [Updates](#updates) |
 | `-listen` | `:6053` | API address; see [several adapters](#several-adapters) |
 | `-mdns` | `true` | advertise over mDNS |
@@ -386,9 +388,11 @@ Home Assistant discovers it over mDNS. Otherwise add it by hand: Add integration
 | `-connection-scan-window` | `0s` | raw HCI LE scan window while a connection is open |
 | `-pin-scan-mode` | `false` | ignore run-time scan mode changes from Home Assistant |
 | `-adv-allow`, `-adv-deny`, `-adv-deny-random` | | see [Advertisement filter](#advertisement-filter) |
+| `-ble-adv` | `false` | send advertisements for Home Assistant's `ble_adv` integration; see [BLE advertisements for ble_adv](#ble-advertisements-for-ble_adv) (kernel backend) |
 | `-scan-pause-on-connect` | `true` | stop scanning while connecting; see [Scan pause and connect retries](#scan-pause-and-connect-retries) (bluez, kernel and winrt backends) |
 | `-connect-retries` | `3` | retries of a connect that fails at once on the radio or loses the link right after; `0` disables (bluez, kernel and winrt backends) |
 | `-connect-retry-delay` | `1s` | wait before the first connect retry; doubles before each further one (bluez, kernel and winrt backends) |
+| `-conn-interval`, `-conn-latency`, `-conn-supervision-timeout`, `-conn-devices` | the device's | hold connections at this interval, such as `7.5ms`; see [Connection parameters](#connection-parameters) (bluez, kernel and winrt backends) |
 | `-adapter` | `hci0` | adapter, or comma-separated list; join with + to pool, see [several adapters](#several-adapters) (bluez and kernel backends) |
 | `-agent` | `true` | register a BlueZ pairing agent (bluez backend) |
 | `-raw-adverts` | `auto` | `auto`, `on`, `off`: use the HCI monitor, see [Advertisements](#advertisements) (bluez backend) |
@@ -483,9 +487,9 @@ read or parsed stops the proxy, since it may hold the encryption key.
 
 `-ui ADDRESS` (such as `:8080`) serves the status (clients, connections, advertisement rate, scanner state, last
 warning or error) and a form for the settings relevant to the backend. Settings given on the command line show
-as locked; `-bluetoothd-restart` is never editable there. Saving validates, writes only non-default values and,
-if anything changed, restarts the proxy (Linux: `exec` with the same PID, invisible to procd or systemd;
-Windows: a new process).
+as locked; `-bluetoothd-restart` and `-bond-dir` are never editable there. Saving validates, writes only
+non-default values and, if anything changed, restarts the proxy (Linux: `exec` with the same PID, invisible to
+procd or systemd; Windows: a new process).
 
 - A password is required, or btproxy refuses to start: `-ui-password-file` (preferred), `$BTPROXY_UI_PASSWORD`
   or `-ui-password`. HTTP Basic, any user name, one-second delay after a wrong one. On Windows, a page on a
@@ -565,6 +569,21 @@ role; `-adapter`, `-bond-dir`, `-agent`, `-stall-timeout`, `-bluetoothd-restart`
 - Without a console, logs go to `%LOCALAPPDATA%\btproxy\btproxy.log` (rotated at 1 MB to `btproxy.log.1`,
   crash traces included); start errors show a message box.
 - One instance per listen address; a second one says so and exits.
+- An API port that Windows refuses (WSAEACCES, as for a port in a reserved block, below) does not stop the
+  proxy: it logs why, shows "API port blocked" in the tray and on the settings page, and tries again (after 1, 2,
+  5 and 10 s, then every 30 s) until the port is free. Other bind errors stop it, a port in use too: that is
+  most likely another btproxy on the same adapter, which the single instance check misses when the address is
+  written differently (`:6053`, `0.0.0.0:6053`). On Linux every bind error stops it.
+- Windows reserves blocks of TCP ports at boot for Hyper-V, WSL and Docker, inside the dynamic port range. Where
+  that range starts low (1024 on some PCs, rather than 49152), a block can land on 6053, and the proxy cannot
+  bind it until the block is freed. btproxy warns at start when the API or metrics port is in the dynamic range,
+  names the excluded range when a bind is refused, and keeps trying. To free the port, from an elevated prompt:
+  `net stop winnat`, then `net start winnat` once btproxy serves. To keep it from coming back:
+  `netsh int ipv4 set dynamicport tcp start=49152 num=16384`, and the same with `ipv6`.
+- btproxy also warns at start when the API or metrics port is one a Windows service uses (such as 445 or 3389),
+  and the settings page refuses such a port, or one inside a block Windows has reserved. A port under an
+  exclusion added with `netsh int ipv4 add excludedportrange` stays usable: WinNAT leaves it alone, and btproxy
+  can bind it.
 - Home Assistant needs TCP 6053 in and, for discovery, UDP 5353; Windows Firewall asks on first start.
 - On a laptop that switches between Ethernet and Wi-Fi, set a fixed `-mac`.
 
@@ -629,7 +648,9 @@ Keep Start with Windows on for the tray to come back at logon; Quit closes the t
 
 From an elevated prompt, `btproxy.exe -service install` and `-service uninstall` do the same without the tray
 (the release build shows the result in a message box). Install copies the settings file (`-config`, or yours)
-to the service, and uninstall copies the service's back there. Other flags given with install go on the service's
+to the service, refusing a file that does not read as settings, and uninstall copies the service's back there,
+for the `-service-user` (or you) and SYSTEM only. The tray passes its own settings file and user, as the
+administrator who answers the prompt may be someone else. Other flags given with install go on the service's
 command line, except `-tray` and `-log-file`. Any user can read that command line (`sc qc btproxy`), so install
 refuses `-encryption-key` and `-ui-password`: keep keys in the settings file. It also refuses
 `-encryption-key-file`, `-ui-password-file` and `-status-file` outside `%ProgramData%\btproxy`, as the service runs
@@ -736,12 +757,33 @@ current random address unless the controller resolves it.
 
 `-adv-allow` and `-adv-deny` take comma-separated entries: an address (`AA:BB:CC:DD:EE:FF`), an OUI
 (`58:2B:DB`) or prefix (`58:2B:*`), a service UUID in UUID lists or service data (`uuid:fe95`, 32-bit or
-36-character), or a manufacturer company id (`mfr:0x004c`, `mfr:76`). Deny wins; an empty allow list allows all.
+36-character), a manufacturer company id (`mfr:0x004c`, `mfr:76`), or a beacon: an iBeacon UUID, alone or with
+major and minor (`ibeacon:e2c56db5-dffb-48d2-b060-d0f5a71096e0`, `ibeacon:<uuid>:1:2`), an Eddystone-UID
+namespace or namespace and instance (`eddystone:` and 20 or 32 hex digits) or an AltBeacon id (`altbeacon:` and
+40 hex digits). Deny wins; an empty allow list allows all.
 `-adv-deny-random` drops private random addresses (random static and controller-resolved stay): most phones and
 trackers, but also phone presence (iBeacon apps, Private BLE Device).
 
 Only forwarding is filtered, not scan watchdogs or connections. Home Assistant connects through a proxy that
 heard the device, so do not filter out devices that should connect through this one, such as bonded ones.
+
+### BLE advertisements for ble_adv
+
+With `-ble-adv`, the proxy also does what ESPHome's `ble_adv_proxy` component does for the
+[ha-ble-adv](https://github.com/NicoIIT/ha-ble-adv) custom integration, which drives lamps and fans by sending
+the packets their remote control would. It lists the component's `setup_svc_v0`, `adv_svc` and `adv_svc_v1`
+services and its `ble_adv_proxy_name` sensor, puts the packets Home Assistant sends on air, and fires the
+`esphome.ble_adv.raw_adv` event for the advertisements it hears, which the integration decodes.
+
+- Kernel backend on Linux only, with `CAP_NET_RAW`. The proxy sends the LE advertising commands itself on a raw
+  HCI socket, legacy or extended as the controller's feature list says. The kernel does not know about this
+  advertising, so do not use it on an adapter that advertises for something else.
+- Off by default: it lets any API client make the host transmit what it sends. Without an encryption key that is
+  any host that can reach the API, and the proxy warns about it at start. Use it with a key.
+- `-adv-allow` and `-adv-deny` filter what Home Assistant's Bluetooth integration gets, not the events: the
+  ha-ble-adv integration has its own filters, which it sets through `setup_svc_v0`.
+- Up to 16 packets wait to go on air, and when more arrive the oldest waiting one is dropped. One burst lasts
+  at most 30 s.
 
 ## Encryption
 
@@ -911,6 +953,39 @@ Integrations can request other parameters on a live connection (aioesphomeapi
   overlapping the request, else the nearest on a log scale. It holds until the next request or disconnect, and
   Windows weighs it against other apps. Not offered on Windows 10.
 
+### Holding parameters
+
+A device may ask for other parameters right after it connects, and the kernel grants what is within the Core
+spec's limits without asking anyone. Some older controllers cannot keep up at the interval a device asks for: an
+Intel Wireless 3160 (Bluetooth 4.0) lost received data within minutes at the 40 ms a device streaming bursts of
+250-byte notifications asked for, until the kernel dropped the link, while the same link held at 7.5 ms ran
+clean. `-conn-interval` sets the proxy's parameters on each connection instead. It is off by default.
+
+```sh
+btproxy -conn-interval 7.5ms                                         # every device
+btproxy -conn-interval 7.5ms-15ms -conn-devices AA:BB:CC:DD:EE:FF    # one device, the controller picks
+```
+
+- `-conn-interval` is an interval such as `7.5ms`, or a range such as `7.5ms-15ms` for the controller to choose
+  from, in steps of 1.25 ms from 7.5 ms to 4 s. `-conn-latency` (default 0) is how many connection events the
+  device may skip, up to 499. `-conn-supervision-timeout` (default `4s`) is how long the link may go without a
+  packet, in steps of 10 ms from 100 ms to 32 s, and must be more than twice the longest interval times 1 + latency.
+  `-conn-devices` limits it to some devices, as MACs or prefixes written as for the
+  [advertisement filter](#advertisement-filter).
+- Linux: once connected, the proxy waits up to 2 s for the device's own request, then sends LE Connection Update
+  as for a request from Home Assistant. It watches the connection's LE Connection Update Complete events, on a raw
+  socket of its own that drops the advertising reports in the kernel, and sets its parameters again whenever they
+  report others, so a device that asks again later does not undo them. The log says `holding connection
+  parameters`, then `connection parameters in effect` with what the controller reports, and `connection parameters
+  changed, setting them again` with what the device set. After five sends within a minute, because the device keeps
+  taking its parameters back or the controller keeps refusing, the proxy leaves that connection alone with a
+  warning. Needs `CAP_NET_RAW`.
+- Windows 11: one request for the nearest preset, as for Home Assistant's requests. Windows 10 has no presets, so
+  the proxy warns at start and leaves the connections alone.
+- A request from Home Assistant on a held connection takes it over: the proxy stops holding that connection.
+- A short interval costs the device battery, and the adapter air time it shares with its other connections and
+  scanning.
+
 ## Notes
 
 - Characteristic handles are reported as value handles, as on an ESP32, so Home Assistant's GATT cache works
@@ -918,6 +993,9 @@ Integrations can request other parameters on a live connection (aioesphomeapi
 - CCCD writes turn notifications on and off through BlueZ or Windows, and the kernel backend writes the CCCD itself;
   cache clearing keeps bonds.
 - Connecting does not depend on the proxy's scan, so it works in passive mode and during the pause.
+- Home Assistant tells Bluetooth proxies apart by their Bluetooth address. Some controllers, such as the nRF
+  radio in MikroTik's hAP be3 Media, have no public address and read `00:00:00:00:00:00`; two such proxies would
+  collide, so give each its own with `-bt-mac`. btproxy warns at start when an adapter has no address.
 - At most 16 API clients, and 4 from one address: a fifth from the same address takes the place of that
   address's oldest client, so Home Assistant reconnecting after a network drop is not refused for its own dead
   connections. When all 16 slots are taken, a new connection takes the place of the oldest client that has not
@@ -1021,7 +1099,8 @@ way, though that has not been tested here. All of this is Just Works pairing:
 - A device that insists on a passkey or numeric comparison does not pair.
 
 The kernel backend pairs as NoInputNoOutput, confirms Just Works pairing itself, and keeps keys readable by its user
-only, in `-bond-dir`, in `bonds-<adapter address>.json`. It keeps them per adapter address, as BlueZ does.
+only, in `-bond-dir` (an absolute path, set in the settings file or on the command line), in
+`bonds-<adapter address>.json`. It keeps them per adapter address, as BlueZ does.
 
 On BlueZ the proxy registers a NoInputNoOutput agent and asks to be the default. It confirms Just Works pairing
 and service authorization only for devices connected through it and refuses PIN and passkey entry. If another

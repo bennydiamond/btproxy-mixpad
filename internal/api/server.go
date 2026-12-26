@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
+	"github.com/yuzi-co/btproxy/internal/bleadv"
 	"github.com/yuzi-co/btproxy/internal/logx"
 )
 
@@ -16,6 +17,7 @@ type Config struct {
 	Name           string // node name, lower case with dashes, like an ESPHome node
 	FriendlyName   string
 	MAC            string // network MAC, Home Assistant's unique id for the device
+	BTMAC          uint64 // Bluetooth address in device info and capabilities, by which Home Assistant tells proxies apart; 0: the adapter's
 	SuggestedArea  string
 	Version        string // reported as esphome_version
 	ProjectVersion string
@@ -37,12 +39,20 @@ type Config struct {
 	// HideControls leaves out the Scanning switch and the restart buttons, for a host that runs the proxy and
 	// offers its own controls; commands for them are then ignored.
 	HideControls bool
+	// Adv sends the advertisements Home Assistant's ha-ble-adv integration asks for, see adv.go. Nil leaves
+	// its services, its event and its sensor out: a proxy without a radio that can advertise serves the
+	// Bluetooth integration alone.
+	Adv *bleadv.Transmitter
+	// ConnParams are set on each connection the proxy makes to the devices listed, and held where the backend
+	// can (see holdConnParams); nil leaves the connections as the devices ask.
+	ConnParams *ble.ConnParamsOverride
 }
 
 // A client that opens a connection and stalls is dropped, and quickly while it has proved nothing, so that
 // any host on the network cannot hold the client slots: helloTimeout bounds the time from accepting a client
-// to its HelloRequest, or with encryption to the end of the handshake, which proves the key. A client that has
-// proved it gets setupTimeout for its Hello. After Hello there is no read deadline.
+// to its HelloRequest, or with encryption to its first message after the handshake, which proves the key (the
+// handshake alone can be replayed). A client that has proved it gets setupTimeout for its Hello. After Hello
+// there is no read deadline.
 const (
 	helloTimeout = 5 * time.Second
 	setupTimeout = 30 * time.Second
@@ -75,10 +85,14 @@ const (
 type Server struct {
 	cfg     Config
 	adapter ble.Adapter
+	adv     *bleadv.Transmitter // the ble_adv radio, or nil when the proxy does not advertise
 	log     *logx.Logger
 
 	keyChanged atomic.Bool // a key from a client was saved, and the restart that applies it is pending
 	advFilter  atomic.Pointer[ble.AdvFilter]
+
+	fullWarn     warnLimit // connections refused, see Serve
+	unprovedWarn warnLimit // clients that failed before proving anything, see client.fail
 
 	mu       sync.Mutex
 	clients  map[*client]bool
@@ -135,7 +149,7 @@ func NewServer(cfg Config, adapter ble.Adapter, log *logx.Logger) *Server {
 		cfg.MaxConnections = 3
 	}
 	s := &Server{
-		cfg: cfg, adapter: adapter, log: log,
+		cfg: cfg, adapter: adapter, adv: cfg.Adv, log: log,
 		clients: map[*client]bool{}, conns: map[uint64]*btConn{}, scanKick: make(chan struct{}, 1),
 		helloTimeout: helloTimeout, setupTimeout: setupTimeout, disconnectDrain: disconnectDrain,
 		perHostMax: maxClientsPerHost,
@@ -153,7 +167,6 @@ func (s *Server) Serve(l net.Listener) error {
 	go s.scanStatusLoop()
 	go s.statsLoop()
 	var delay time.Duration
-	var lastFull time.Time
 	for {
 		c, err := l.Accept()
 		if errors.Is(err, net.ErrClosed) {
@@ -194,16 +207,32 @@ func (s *Server) Serve(l net.Listener) error {
 			evict.c.Close()
 		}
 		if refused != "" {
-			if time.Since(lastFull) > time.Minute { // a flood of connections must not flood the log too
+			if s.fullWarn.allow() {
 				s.log.Warn(refused+", refusing connections", "max", maxClients, "per_host", s.perHostMax,
 					"from", c.RemoteAddr().String())
-				lastFull = time.Now()
 			}
 			c.Close()
 			continue
 		}
 		go cl.run()
 	}
+}
+
+// warnLimit lets a warning through at most once a minute: a flood of connections must not flood the log, the
+// Last problem sensor and the log subscribers too.
+type warnLimit struct {
+	mu   sync.Mutex
+	last time.Time // when it last let one through
+}
+
+func (w *warnLimit) allow() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if time.Since(w.last) <= time.Minute {
+		return false
+	}
+	w.last = time.Now()
+	return true
 }
 
 // admit decides on a new client from host, under s.mu: refused says why it is not taken, and evict is a client
@@ -258,6 +287,14 @@ func remoteHost(c net.Conn) string {
 		return h
 	}
 	return a
+}
+
+// btMAC is the Bluetooth address reported to Home Assistant: the configured one, else the adapter's.
+func (s *Server) btMAC() string {
+	if s.cfg.BTMAC != 0 {
+		return ble.FormatMAC(s.cfg.BTMAC)
+	}
+	return ble.FormatMAC(s.adapter.MAC())
 }
 
 // provisionable tells whether Home Assistant may set the first key, over a session with the all-zeros key.
@@ -336,9 +373,12 @@ func (s *Server) SetAdvFilter(f *ble.AdvFilter) {
 }
 
 // onAdvert encodes an advertisement into the batch being collected, copying its data, which is only valid
-// during the call. Advertisements the filter drops stop here, before the lock. The adapter has counted them
-// by then, so its stall watchdog and raw advertisement checks see every advertisement, filtered or not.
+// during the call. The ble_adv event goes out first, on its own terms: it is for another integration, and the
+// filter below is not what decides it. Advertisements the filter drops stop here, before the lock. The adapter
+// has counted them by then, so its stall watchdog and raw advertisement checks see every advertisement,
+// filtered or not.
 func (s *Server) onAdvert(a ble.Advert) {
+	s.fireAdvEvent(a)
 	if !s.advFilter.Load().Allow(a) {
 		return
 	}
@@ -407,9 +447,14 @@ func (s *Server) fanOut(f func(*client)) {
 	s.eachClient(f)
 }
 
-// broadcast sends a Bluetooth connection message to every client. Home Assistant is normally the only one.
+// broadcast sends a Bluetooth connection message to every client that has set up (see client.setUp). Home
+// Assistant is normally the only one.
 func (s *Server) broadcast(typ uint32, payload []byte) {
-	s.fanOut(func(c *client) { c.send(typ, payload) })
+	s.fanOut(func(c *client) {
+		if c.setUp() {
+			c.send(typ, payload)
+		}
+	})
 }
 
 func (s *Server) connectionsFree() []byte {
@@ -473,6 +518,12 @@ func (s *Server) connect(c *client, addr uint64, addrType uint32) {
 		Withdrawn: a.withdrawn,
 	})
 	if err != nil {
+		if a.withdrawn() {
+			// The disconnect that withdrew it has reported the end already, and the address may have a newer
+			// connect running that a second report would fail. Like a withdrawn success, not counted.
+			log.Info("connect withdrawn, then failed", "err", err)
+			return
+		}
 		log.Warn("connect failed", "err", err)
 		s.recordConnect(false)
 		a.ended(gattError)
@@ -492,6 +543,9 @@ func (s *Server) connect(c *client, addr uint64, addrType uint32) {
 		return
 	}
 	log.Info("connected", "mtu", conn.MTU())
+	// The hold goes first: a client that asks for its own parameters as soon as it hears of the connection then
+	// finds the hold and ends it, instead of the hold setting the proxy's again over the client's.
+	s.holdConnParams(addr, log)
 	s.broadcast(msgBTDeviceConnectionResponse, encConnection(addr, true, conn.MTU(), 0))
 	s.pushStates()
 }

@@ -767,9 +767,58 @@ func TestDescriptorWalkEndsOnWrappedHandles(t *testing.T) {
 	}
 }
 
-// scripted answers every request with the same bytes. With a limit, it drops the link after that many requests.
+// A peripheral repeating the start handle of each Read By Group Type or Read By Type request in every entry of
+// its response moved discovery on by one handle a round trip, adding entries until memory ran out. The handles
+// must go up within a response as well as between them.
+func TestDiscoveryEndsOnRepeatedHandles(t *testing.T) {
+	for name, tc := range map[string]struct {
+		entry    func(start uint16) []byte
+		discover func(c *attClient) error
+	}{
+		"services": {
+			entry: func(start uint16) []byte {
+				e := binary.LittleEndian.AppendUint16(nil, start)
+				return append(binary.LittleEndian.AppendUint16(e, start), 0x0d, 0x18)
+			},
+			discover: func(c *attClient) error {
+				_, err := c.Services()
+				return err
+			},
+		},
+		"characteristics": {
+			entry: func(start uint16) []byte {
+				e := binary.LittleEndian.AppendUint16(nil, start)
+				e = append(e, propNotify)
+				return append(binary.LittleEndian.AppendUint16(e, start+1), 0x37, 0x2a)
+			},
+			discover: func(c *attClient) error {
+				_, err := c.discoverChars(1, 0xffff)
+				return err
+			},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			answer := func(req []byte) []byte {
+				e := tc.entry(binary.LittleEndian.Uint16(req[1:]))
+				return append([]byte{req[0] + 1, byte(len(e))}, append(e, e...)...)
+			}
+			s := &scripted{answer: answer, limit: 8, in: make(chan []byte, 1), closed: make(chan struct{})}
+			c := newATTClient(s, nil)
+			go c.run()
+			defer c.t.Close()
+			err := tc.discover(c)
+			if err == nil || errors.Is(err, ble.ErrNotConnected) { // the limit makes a loop ErrNotConnected
+				t.Errorf("got %v, want a parse error", err)
+			}
+		})
+	}
+}
+
+// scripted answers every request with the same bytes, or with what answer makes of the request. With a limit,
+// it drops the link after that many requests.
 type scripted struct {
 	rsp    []byte
+	answer func(req []byte) []byte
 	limit  int
 	writes int
 	in     chan []byte
@@ -791,6 +840,10 @@ func (s *scripted) Write(b []byte) (int, error) {
 	if s.limit > 0 && s.writes > s.limit {
 		s.Close()
 		return 0, io.ErrClosedPipe
+	}
+	if s.answer != nil {
+		s.in <- s.answer(b)
+		return len(b), nil
 	}
 	s.in <- s.rsp
 	return len(b), nil

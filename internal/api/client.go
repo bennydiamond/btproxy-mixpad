@@ -41,15 +41,16 @@ type client struct {
 	apiVersion atomic.Uint64 // the client's API version from its first HelloRequest, major<<32 | minor
 
 	// Used by run only.
-	recv  *noiseCipher // decrypts what is read once the handshake is done
-	hello bool         // a HelloRequest has been handled
+	recv *noiseCipher // decrypts what is read once the handshake is done
 
 	// Guarded by Server.mu.
-	advSubscribed    bool
-	statesSubscribed bool
-	host             string // the address it connects from, without the port
-	seq              uint64 // the order it was accepted in
-	proved           bool   // it has set up: with encryption, proved the key; without, sent Hello
+	hello              bool // a HelloRequest has been handled; run, which alone sets it, reads it without the lock
+	advSubscribed      bool
+	statesSubscribed   bool
+	servicesSubscribed bool   // asked for the events the proxy fires, the ble_adv ones
+	host               string // the address it connects from, without the port
+	seq                uint64 // the order it was accepted in
+	proved             bool   // it has set up: with encryption, proved the key; without, sent Hello
 }
 
 // prove records that the client has set up, so that it keeps its slot when the slots are full.
@@ -58,6 +59,11 @@ func (c *client) prove() {
 	c.proved = true
 	c.s.mu.Unlock()
 }
+
+// setUp reports whether the client has sent Hello and, with encryption, proved the key. Only then does it get
+// what the proxy sends unasked, as ESPHome sends it only to a set-up connection; before, it could go out ahead
+// of the handshake's answer. Called with Server.mu held.
+func (c *client) setUp() bool { return c.hello && c.proved }
 
 // apiMajorMinor returns the client's API version, 0.0 before its Hello. The GATT worker reads it while the
 // client's reader may be handling another Hello, so it is kept atomically.
@@ -75,7 +81,7 @@ func newClient(s *Server, c net.Conn, log *logx.Logger) *client {
 }
 
 // send queues one message; it never blocks. With encryption on, messages before the end of the handshake are
-// dropped, like the broadcasts that reach every client.
+// dropped.
 func (c *client) send(typ uint32, payload []byte) {
 	c.out.queue(outMsg{typ: typ, payload: payload}, false)
 }
@@ -101,7 +107,7 @@ type outMsg struct {
 // the cipher.
 type outbox struct {
 	conn      net.Conn     // closed when a write fails or the client is too slow
-	log       *logx.Logger // never logs from the writer's path, see writeLoop
+	log       *logx.Logger // the writer logs a failed write once dead is set, and Logs.publish never blocks
 	encrypted bool         // nothing but raw bytes goes out until the cipher is set
 	logDrops  atomic.Int64 // log lines dropped since the writer last reported drops
 
@@ -142,8 +148,6 @@ func (o *outbox) queue(m outMsg, droppable bool) bool {
 	return true
 }
 
-// setCipher turns encryption on for everything queued from now on. The handshake queues its last raw
-// message before calling it, so nothing encrypted can go ahead of that message.
 // requireCipher holds framed messages back until the handshake sets the cipher, for a session that turns out to
 // be encrypted although no key is configured.
 func (o *outbox) requireCipher() {
@@ -152,6 +156,8 @@ func (o *outbox) requireCipher() {
 	o.mu.Unlock()
 }
 
+// setCipher turns encryption on for everything queued from now on. The handshake queues its last raw
+// message before calling it, so nothing encrypted can go ahead of that message.
 func (o *outbox) setCipher(cipher *noiseCipher) {
 	o.mu.Lock()
 	o.cipher = cipher
@@ -236,21 +242,22 @@ func (c *client) run() {
 	r := bufio.NewReader(c.c)
 	read := ReadFrame
 	c.c.SetReadDeadline(time.Now().Add(c.s.helloTimeout)) // HelloRequest clears it
+	// With the key set, the client has not proved it until its first transport frame.
+	unproved := false
 	if c.s.cfg.EncryptionKey != nil {
 		if err := c.noiseHandshake(r, c.s.cfg.EncryptionKey); err != nil {
-			c.log.Warn("handshake failed", "err", err)
+			c.fail("handshake failed", "err", err)
 			return
 		}
 		c.log.Debug("encrypted session established")
-		c.prove()
-		c.c.SetReadDeadline(time.Now().Add(c.s.setupTimeout)) // the key is proved: the usual time for Hello
+		unproved = true
 		read = c.readNoise
 	} else if b, err := r.Peek(1); err == nil && b[0] == 0x01 && c.s.provisionable() {
 		// A client that brings the all-zeros key, to send the first key. The key is public, so this proves
 		// nothing: the client is treated as a plaintext one, set up at Hello.
 		c.out.requireCipher()
 		if err := c.noiseHandshake(r, zeroKey[:]); err != nil {
-			c.log.Warn("provisioning handshake failed", "err", err)
+			c.fail("provisioning handshake failed", "err", err)
 			return
 		}
 		c.log.Debug("session with the all-zeros key established, for setting a key")
@@ -262,7 +269,7 @@ func (c *client) run() {
 			if errors.Is(err, io.EOF) {
 				c.log.Info("client disconnected")
 			} else {
-				c.log.Warn("client dropped", "err", err)
+				c.fail("client dropped", "err", err)
 			}
 			if errors.Is(err, ErrEncrypted) {
 				// As ESPHome answers: a Noise client recognises the plaintext indicator and reports that the
@@ -270,6 +277,14 @@ func (c *client) run() {
 				c.writeRaw([]byte("\x00Bad indicator byte"))
 			}
 			return
+		}
+		if unproved {
+			// The handshake message does not prove the key: it holds nothing from the server, so a recorded
+			// one can be replayed. A transport frame needs keys derived from the server's fresh ephemeral key
+			// and the client's private one, which a replayer does not have.
+			unproved = false
+			c.prove()
+			c.c.SetReadDeadline(time.Now().Add(c.s.setupTimeout)) // the usual time for Hello, which clears it
 		}
 		if !c.handle(f) {
 			return
@@ -280,7 +295,7 @@ func (c *client) run() {
 // handler handles one message; false closes the connection.
 type handler func(c *client, f Frame) bool
 
-// handlers lists the messages the proxy takes, by type. Any other message is logged and ignored.
+// handlers lists the messages the proxy takes, by type. Any other message after Hello is logged and ignored.
 var handlers = map[uint32]handler{
 	msgHelloRequest:                 (*client).helloRequest,
 	msgDisconnectRequest:            (*client).disconnectRequest,
@@ -296,8 +311,9 @@ var handlers = map[uint32]handler{
 	msgSwitchCommandRequest:         (*client).switchCommand,
 	msgButtonCommandRequest:         (*client).buttonCommand,
 	msgUpdateCommandRequest:         (*client).updateCommand,
-	msgSubscribeHAServicesRequest:   (*client).ignore, // the proxy has no services
-	msgSubscribeHAStatesRequest:     (*client).ignore, // and needs no Home Assistant states
+	msgSubscribeHAServicesRequest:   (*client).subscribeHAServices, // the ble_adv services, listed above
+	msgExecuteServiceRequest:        (*client).executeService,      // advertising on behalf of Home Assistant
+	msgSubscribeHAStatesRequest:     (*client).ignore,              // and needs no Home Assistant states
 	msgSubscribeLogsRequest:         (*client).subscribeLogsRequest,
 	msgNoiseEncryptionSetKeyRequest: (*client).setKeyRequest,
 	msgSubscribeBTAdvertisements:    (*client).subscribeAdvertisements,
@@ -314,8 +330,21 @@ var handlers = map[uint32]handler{
 	msgBTGATTNotifyRequest:          (*client).gattRequest,
 }
 
+// beforeHello lists the messages taken before Hello. As ESPHome does, any other message closes the connection.
+var beforeHello = map[uint32]bool{
+	msgHelloRequest:       true,
+	msgDisconnectRequest:  true,
+	msgDisconnectResponse: true,
+	msgPingRequest:        true,
+	msgPingResponse:       true,
+}
+
 // handle processes one message; false closes the connection.
 func (c *client) handle(f Frame) bool {
+	if !c.hello && !beforeHello[f.Type] {
+		c.fail("message before Hello, closing", "type", f.Type)
+		return false
+	}
 	h, ok := handlers[f.Type]
 	if !ok {
 		c.log.Info("ignoring unsupported message", "type", f.Type)
@@ -327,8 +356,20 @@ func (c *client) handle(f Frame) bool {
 // bad logs a message that could not be decoded. It returns false: the client is closed, as ESPHome closes a
 // client whose message does not parse.
 func (c *client) bad(typ uint32, err error) bool {
-	c.log.Warn("bad message", "type", typ, "err", err)
+	c.fail("bad message", "type", typ, "err", err)
 	return false
+}
+
+// fail logs why the connection is closing. A client that has proved itself, such as Home Assistant, warns every
+// time. One that has not may be any host on the network sending garbage, so only one such warning a minute is
+// let through and the rest go to debug; the first still shows a client with the wrong key. Called by run only,
+// which alone sets proved.
+func (c *client) fail(msg string, kv ...any) {
+	if c.proved || c.s.unprovedWarn.allow() {
+		c.log.Warn(msg, kv...)
+	} else {
+		c.log.Debug(msg, kv...)
+	}
 }
 
 func (c *client) ignore(Frame) bool { return true }
@@ -344,7 +385,9 @@ func (c *client) helloRequest(f Frame) bool {
 	// Every Hello is answered, as ESPHome answers it, but the version comes from the first one: a client
 	// has no reason to change it, and requests already running keep the version they were sent with.
 	if !c.hello {
+		c.s.mu.Lock()
 		c.hello = true
+		c.s.mu.Unlock()
 		c.apiVersion.Store(uint64(major)<<32 | uint64(minor))
 		if c.s.cfg.EncryptionKey == nil {
 			c.prove()
@@ -369,7 +412,7 @@ func (c *client) deviceInfoRequest(Frame) bool {
 	s := c.s
 	c.send(msgDeviceInfoResponse, encDeviceInfo(deviceInfo{
 		Name: s.cfg.Name, FriendlyName: s.cfg.FriendlyName, MAC: s.cfg.MAC,
-		BTMAC: ble.FormatMAC(s.adapter.MAC()), Version: s.cfg.Version, Model: osModel(),
+		BTMAC: s.btMAC(), Version: s.cfg.Version, Model: osModel(),
 		Manufacturer: "btproxy", ProjectName: "yuzi.btproxy", ProjectVersion: s.cfg.ProjectVersion,
 		SuggestedArea: s.cfg.SuggestedArea, FeatureFlags: s.featureFlags(),
 		EncryptionSupported: s.cfg.EncryptionKey != nil || s.provisionable(),
@@ -379,7 +422,7 @@ func (c *client) deviceInfoRequest(Frame) bool {
 }
 
 func (c *client) capabilitiesRequest(Frame) bool {
-	c.send(msgDeviceCapabilitiesResponse, encCapabilities(c.s.featureFlags(), ble.FormatMAC(c.s.adapter.MAC())))
+	c.send(msgDeviceCapabilitiesResponse, encCapabilities(c.s.featureFlags(), c.s.btMAC()))
 	return true
 }
 

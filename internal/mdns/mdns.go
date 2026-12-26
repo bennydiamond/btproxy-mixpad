@@ -24,6 +24,8 @@ const (
 	port         = 5353
 	scanInterval = 30 * time.Second // how often interface addresses are checked for changes
 	announceN    = 3
+	legacyMax    = 8    // answers a second to legacy unicast queries from one host
+	maxSent      = 4096 // size of Responder.sent that forces a sweep
 )
 
 var group = net.IPv4(224, 0, 0, 251)
@@ -61,10 +63,11 @@ type Responder struct {
 	mu     sync.Mutex // guards ifaces, joined and sent, and pairs IP_MULTICAST_IF with the write that depends on it
 	ifaces []iface
 	joined map[string]string // interface name -> String() when the group was joined on it
-	// sent is when each record last went out, keyed by destination (an interface name for multicast, an address
-	// for unicast) and record, for the one-per-second limit of RFC 6762 section 6. Entries older than a second
-	// are swept on use.
-	sent map[string]time.Time
+	// sent is when each record last went out, keyed by destination (an interface name for multicast, an IP
+	// address for unicast) and record, for the one-per-second limit of RFC 6762 section 6, and when each of a
+	// host's legacyMax legacy answers went out. Entries older than a second no longer count; sweep removes them.
+	sent  map[string]time.Time
+	swept time.Time // last sweep of sent
 
 	stop      chan struct{}
 	closed    atomic.Bool // set first thing in Close: only goodbyes may be multicast from then on
@@ -183,12 +186,8 @@ func (r *Responder) mark(dest string, rs []record, now time.Time) {
 func (r *Responder) limit(dest string, answers, extra []record, now time.Time) ([]record, []record) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for k, t := range r.sent {
-		if now.Sub(t) >= time.Second {
-			delete(r.sent, k)
-		}
-	}
-	fresh := func(rec record) bool { _, ok := r.sent[dest+"|"+rec.key()]; return !ok }
+	r.sweep(now)
+	fresh := func(rec record) bool { t, ok := r.sent[dest+"|"+rec.key()]; return !ok || now.Sub(t) >= time.Second }
 	answers = slices.DeleteFunc(slices.Clone(answers), func(rec record) bool { return !fresh(rec) })
 	if len(answers) == 0 {
 		return nil, nil
@@ -198,6 +197,41 @@ func (r *Responder) limit(dest string, answers, extra []record, now time.Time) (
 		r.sent[dest+"|"+rec.key()] = now
 	}
 	return answers, extra
+}
+
+// allow reports whether another answer may go to a legacy querier at host, and counts it. Each legacy resolver
+// waits on its own port for its answer, so it gets the whole answer rather than what the host was not sent in
+// the last second, but one host gets at most legacyMax answers a second however many ports it queries from.
+func (r *Responder) allow(host string, now time.Time) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.sweep(now)
+	for n := range legacyMax {
+		k := fmt.Sprintf("%s|legacy %d", host, n)
+		if t, ok := r.sent[k]; !ok || now.Sub(t) >= time.Second {
+			r.sent[k] = now
+			return true
+		}
+	}
+	return false
+}
+
+// sweep removes the entries of sent older than a second. It walks the whole map, so it runs at most once a
+// second rather than for every query, unless sent is full. When half of it is still fresh after the sweep it is
+// cleared, which only lets some answers repeat within a second. The caller holds mu.
+func (r *Responder) sweep(now time.Time) {
+	if now.Sub(r.swept) < time.Second && len(r.sent) < maxSent {
+		return
+	}
+	r.swept = now
+	for k, t := range r.sent {
+		if now.Sub(t) >= time.Second {
+			delete(r.sent, k)
+		}
+	}
+	if len(r.sent) >= maxSent/2 {
+		clear(r.sent)
+	}
 }
 
 // refresh rescans the interfaces, joins the group on new ones and reports whether anything changed.
@@ -313,9 +347,13 @@ func (r *Responder) handle(b []byte, src *net.UDPAddr, now time.Time) {
 	legacy := src.Port != port // legacy unicast query (RFC 6762 section 6.7)
 	dest := i.name
 	if legacy || unicast {
-		dest = src.String()
+		dest = src.IP.String() // not the port, which a host can vary to add entries without limit
 	}
-	if answers, extra = r.limit(dest, answers, extra, now); len(answers) == 0 {
+	if legacy {
+		if !r.allow(dest, now) {
+			return
+		}
+	} else if answers, extra = r.limit(dest, answers, extra, now); len(answers) == 0 {
 		return
 	}
 	r.log.Debug("mdns query", "from", src, "iface", i.name, "questions", len(q.questions), "unicast", unicast)

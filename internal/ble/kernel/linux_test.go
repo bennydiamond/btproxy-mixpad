@@ -7,10 +7,13 @@ import (
 	"errors"
 	"io"
 	"os"
+	"sync"
 	"testing"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/yuzi-co/btproxy/internal/ble"
 )
 
 // A link that drops in its first seconds reports ENOTCONN after as long as it was up, and is worth retrying however
@@ -48,8 +51,9 @@ func TestIsBluetoothd(t *testing.T) {
 	}
 }
 
-// mgmtPeer is a management socket whose kernel end is the test.
-func mgmtPeer(t *testing.T) (*mgmtSocket, *os.File) {
+// mgmtPeer is a management socket whose kernel end is the test. wrap, if given, stands between the socket and its
+// file, and is in place before the socket starts reading.
+func mgmtPeer(t *testing.T, wrap ...func(*os.File) io.ReadWriteCloser) (*mgmtSocket, *os.File) {
 	t.Helper()
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -57,6 +61,9 @@ func mgmtPeer(t *testing.T) (*mgmtSocket, *os.File) {
 	}
 	m := newMgmtSocket(os.NewFile(uintptr(fds[0]), "mgmt"), 0, func(uint16, []byte) {})
 	peer := os.NewFile(uintptr(fds[1]), "peer")
+	for _, w := range wrap {
+		m.f = w(m.f.(*os.File))
+	}
 	go m.read()
 	t.Cleanup(func() { peer.Close(); m.Close() })
 	return m, peer
@@ -155,21 +162,28 @@ func TestMgmtStatusWithoutAddress(t *testing.T) {
 }
 
 // zeroWrite is a management socket of Linux before 4.6 for a command it does not know: the write sends nothing and
-// returns 0, which Go reports as unexpected EOF.
-type zeroWrite struct{ *os.File }
+// returns 0, which Go reports as unexpected EOF. written is closed at the first write.
+type zeroWrite struct {
+	*os.File
+	written chan struct{}
+	once    *sync.Once
+}
 
-func (zeroWrite) Write([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+func (z zeroWrite) Write([]byte) (int, error) {
+	z.once.Do(func() { close(z.written) })
+	return 0, io.ErrUnexpectedEOF
+}
 
 // The kernel still answers such a command with Command Status (Unknown Command), so that the caller can fall back.
 func TestMgmtUnknownCommandOnOldKernel(t *testing.T) {
-	m, peer := mgmtPeer(t)
-	m.f = zeroWrite{m.f.(*os.File)}
+	z := zeroWrite{written: make(chan struct{}), once: new(sync.Once)}
+	m, peer := mgmtPeer(t, func(f *os.File) io.ReadWriteCloser { z.File = f; return z })
 	ch := make(chan error, 1)
 	go func() {
 		_, err := m.Command(opAddAdvMonitor, nil, 5*time.Second)
 		ch <- err
 	}()
-	time.Sleep(30 * time.Millisecond)
+	<-z.written // the command waits for its reply from here on
 	status(t, peer, opAddAdvMonitor, mgmtStatusUnknownCommand)
 	if err := <-ch; !isStatus(err, mgmtStatusUnknownCommand) {
 		t.Errorf("got %v", err)
@@ -194,5 +208,44 @@ func TestBdaddr(t *testing.T) {
 func TestClassifyRadioFailure(t *testing.T) {
 	if err := classifyConnect(unix.ENOSYS); !errors.Is(err, errRadio) {
 		t.Errorf("ENOSYS: %v", err)
+	}
+}
+
+// Close must not wait for pairing to end. An ATT request that times out closes the socket while Secure may be
+// waiting on a peer that went silent in SMP, and Close on a socket in the runtime's poller waits for every
+// reference to the file to be dropped.
+func TestCloseEndsSecureWait(t *testing.T) {
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_NONBLOCK|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { unix.Close(fds[1]) })
+	// A full send buffer is not writable, as a socket that waits for encryption is not.
+	unix.SetsockoptInt(fds[0], unix.SOL_SOCKET, unix.SO_SNDBUF, 4096)
+	for buf := make([]byte, 4096); ; {
+		if _, err := unix.Write(fds[0], buf); err != nil {
+			break
+		}
+	}
+	f := os.NewFile(uintptr(fds[0]), "att")
+	raw, err := f.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch := make(chan error, 1)
+	go func() { ch <- awaitWritable(raw, 10*time.Second) }()
+	time.Sleep(3 * pollStep * time.Millisecond) // well into the wait
+	start := time.Now()
+	f.Close()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("Close took %v", d)
+	}
+	select {
+	case err := <-ch:
+		if !errors.Is(err, ble.ErrNotConnected) {
+			t.Errorf("got %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("the wait did not end with Close")
 	}
 }

@@ -10,23 +10,26 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/yuzi-co/btproxy/internal/api"
+	"github.com/yuzi-co/btproxy/internal/ble"
 	"github.com/yuzi-co/btproxy/internal/ui"
 )
 
 func goodSettings() map[string]string {
 	return map[string]string{
-		"name": "btproxy-x", "friendly-name": "", "area": "", "mac": "", "listen": ":6053", "mdns": "true",
+		"name": "btproxy-x", "friendly-name": "", "area": "", "mac": "", "bt-mac": "", "listen": ":6053", "mdns": "true",
 		"mdns-iface": "", "encryption-key": "", "encryption-provision": "false", "connections": "3", "scan-mode": "active", "adv-allow": "",
-		"adv-deny": "", "adv-deny-random": "false", "adapter": "hci0", "agent": "true", "raw-adverts": "auto",
+		"adv-deny": "", "adv-deny-random": "false", "ble-adv": "false", "adapter": "hci0", "agent": "true", "raw-adverts": "auto",
 		"scan-pause-on-connect": "true", "stall-timeout": "3m", "connect-retries": "2", "connect-retry-delay": "1s",
 		"bluetoothd-restart": "", "usb-reset": "false", "bond-dir": "/etc/btproxy", "debug": "false",
-		"update-check": "true",
+		"update-check": "true", "conn-interval": "", "conn-latency": "0", "conn-supervision-timeout": "4s",
+		"conn-devices": "",
 	}
 }
 
@@ -39,6 +42,9 @@ func TestValidateSettings(t *testing.T) {
 		{"name", ""},
 		{"mac", "AA:BB:CC"},
 		{"mac", "nonsense"},
+		{"bt-mac", "AA:BB:CC"},
+		{"bt-mac", "00:00:00:00:00:00"},
+		{"bt-mac", "AA-BB-CC-DD-EE-FF"},
 		{"listen", "6053"},
 		{"listen", ":70000"},
 		{"connections", "0"},
@@ -61,7 +67,21 @@ func TestValidateSettings(t *testing.T) {
 		{"connect-retry-delay", "-1s"},
 		{"raw-adverts", "sometimes"},
 		{"usb-reset", "yes please"},
+		{"ble-adv", "yes please"},
 		{"adapter", "hci0,hci0"},
+		{"bond-dir", "btproxy"},
+		{"bond-dir", ""},
+		{"conn-interval", "8ms"},
+		{"conn-interval", "5ms"},
+		{"conn-interval", "15ms-7.5ms"},
+		{"conn-interval", "fast"},
+		{"conn-latency", "500"},
+		{"conn-latency", "-1"},
+		{"conn-supervision-timeout", "4005ms"},
+		{"conn-supervision-timeout", "50ms"},
+		{"conn-supervision-timeout", ""},
+		{"conn-devices", "uuid:fe95"},
+		{"conn-devices", "AA:BB"},
 	} {
 		v := goodSettings()
 		v[c.key] = c.value
@@ -74,19 +94,56 @@ func TestValidateSettings(t *testing.T) {
 	if errs := validateSettings(table, v); len(errs) != 0 {
 		t.Fatalf("%v", errs)
 	}
+	v = goodSettings()
+	v["conn-interval"], v["conn-latency"], v["conn-devices"] = "7.5ms-15ms", "4", "AA:BB:CC,aa:bb:cc:dd:ee:ff"
+	if errs := validateSettings(table, v); len(errs) != 0 {
+		t.Fatalf("connection parameters: %v", errs)
+	}
+	// Each field is fine alone, but 4s at latency 0 does not outlast twice a 2s interval. Whichever field was
+	// edited must show it.
+	v["conn-interval"], v["conn-latency"] = "2s", "0"
+	errs := validateSettings(table, v)
+	for _, k := range []string{"conn-interval", "conn-latency", "conn-supervision-timeout"} {
+		if errs[k] == "" {
+			t.Errorf("2s interval with a 4s timeout: no error on %s (%v)", k, errs)
+		}
+	}
+}
+
+func TestConnParamsFlags(t *testing.T) {
+	o, err := connParams("", "0", "4s", "")
+	if err != nil || o != nil {
+		t.Fatalf("no interval: %v, %v", o, err)
+	}
+	o, err = connParams("7.5ms", "0", "4s", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.ConnParams != (ble.ConnParams{MinInterval: 6, MaxInterval: 6, Latency: 0, Timeout: 400}) || o.Devices != nil {
+		t.Errorf("7.5ms: %+v", o)
+	}
+	if _, err := connParams("7.5ms", "0", "4s", "nonsense"); err == nil {
+		t.Error("bad device list accepted")
+	}
+	if _, err := connParams("100ms", "19", "4s", ""); err == nil {
+		t.Error("timeout shorter than (1 + latency) * interval * 2 accepted")
+	}
 }
 
 func TestStatusText(t *testing.T) {
 	for _, c := range []struct {
-		st    api.Status
-		nodes int
-		want  string
+		st      api.Status
+		nodes   int
+		blocked []string
+		want    string
 	}{
-		{api.Status{}, 0, "Starting"},
-		{api.Status{Clients: 1, Connections: 2, AdvertRate: 12.4}, 1, "1 client, 2 connections, 12 adverts/s"},
-		{api.Status{Clients: 1, ScanFailed: true}, 1, "Bluetooth error: scanning stopped"},
+		{api.Status{}, 0, nil, "Starting"},
+		{api.Status{Clients: 1, Connections: 2, AdvertRate: 12.4}, 1, nil, "1 client, 2 connections, 12 adverts/s"},
+		{api.Status{Clients: 1, ScanFailed: true}, 1, nil, "Bluetooth error: scanning stopped"},
+		{api.Status{}, 0, []string{":6053"}, "API port blocked: :6053"},
+		{api.Status{Clients: 1, ScanFailed: true}, 1, []string{":6054"}, "API port blocked: :6054"},
 	} {
-		if got := statusText(c.st, c.nodes); got != c.want {
+		if got := statusText(c.st, c.nodes, c.blocked); got != c.want {
 			t.Errorf("%+v: %q, want %q", c.st, got, c.want)
 		}
 	}
@@ -312,6 +369,43 @@ func TestSettingsPage(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("no restart after saving")
+	}
+}
+
+// TestSettingsPageReadOnly checks that the page cannot change the settings it shows read-only, even when a form
+// sends them: -bluetoothd-restart runs a shell command, and -bond-dir has the proxy create a directory and write
+// keys there, as root on Linux.
+func TestSettingsPageReadOnly(t *testing.T) {
+	var readOnly []string
+	for _, s := range settingsTable() {
+		if s.readOnly != "" {
+			readOnly = append(readOnly, s.name)
+		}
+	}
+	if !slices.Equal(readOnly, []string{"bluetoothd-restart", "bond-dir"}) {
+		t.Fatalf("read-only settings %v", readOnly)
+	}
+	cfg := writeSettings(t, `{"friendly-name": "Before"}`)
+	a, err := newTestApp(t, "-config", cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range a.table {
+		if s.readOnly != "" && a.field(s).Locked == "" {
+			t.Errorf("%s is not locked on the page", s.name)
+		}
+	}
+	errs, changed, err := settingsPage{a}.Save(map[string]string{"friendly-name": "After", "bond-dir": "/etc/cron.d",
+		"bluetoothd-restart": "touch /tmp/x"})
+	if err != nil || len(errs) != 0 || !changed {
+		t.Fatalf("save: %v %v %v", errs, changed, err)
+	}
+	saved, err := os.ReadFile(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m, err := parseConfig(saved); err != nil || m["friendly-name"] != "After" || len(m) != 1 {
+		t.Fatalf("settings file %s: %v", saved, err)
 	}
 }
 

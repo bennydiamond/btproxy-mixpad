@@ -76,8 +76,8 @@ func TestStalledClient(t *testing.T) {
 	s := NewServer(Config{Name: "test"}, testAdapter{}, logx.Discard())
 	go s.Serve(l)
 	t.Cleanup(func() { l.Close() })
-	l.dial(t) // never read
-	good := l.dial(t)
+	hello(t, l.dial(t)) // never read again
+	good := hello(t, l.dial(t))
 	waitFor(t, "two clients", func() bool { return clientCount(s) == 2 })
 
 	const n = 4 * outQueue
@@ -177,7 +177,7 @@ func TestNoGoroutineLeak(t *testing.T) {
 
 	var e enc
 	e.uint(1, logDebug)
-	sub := AppendFrame(nil, msgSubscribeLogsRequest, e.b)
+	sub := AppendFrame(AppendFrame(nil, msgHelloRequest, nil), msgSubscribeLogsRequest, e.b)
 	for range 3 {
 		c := l.dial(t)
 		go io.Copy(io.Discard, c)
@@ -185,7 +185,17 @@ func TestNoGoroutineLeak(t *testing.T) {
 	}
 	stalled := l.dial(t)
 	stalled.Write(sub)
-	waitFor(t, "four clients", func() bool { return clientCount(s) == 4 })
+	waitFor(t, "four clients set up", func() bool {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		n := 0
+		for c := range s.clients {
+			if c.setUp() {
+				n++
+			}
+		}
+		return n == 4
+	})
 	// The stalled client's writer takes in what is queued, up to maxWrite bytes, before its write blocks. Frames
 	// this big keep that to a few, so the queue behind it overflows whatever the scheduling. With 4-byte frames
 	// the writer could take in every message, and only the 10 s write deadline closed the client.

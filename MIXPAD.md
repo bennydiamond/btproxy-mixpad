@@ -23,7 +23,7 @@ Upstream releases reach `mixpad` through `master`. A change useful upstream gets
 container. The modules are vendored, so neither target needs a network:
 
 ```sh
-make -f Makefile.mixpad build OUT=dist/btproxy   # linux/arm64, static, version 0.10.0-mixpad+<commit>
+make -f Makefile.mixpad build OUT=dist/btproxy   # linux/arm64, static, version 0.12.0-beta1-mixpad+<commit>
 make -f Makefile.mixpad test                     # gofmt, go vet and upstream's tests that need no cgo or radio
 ```
 

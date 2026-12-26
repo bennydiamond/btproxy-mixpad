@@ -27,7 +27,7 @@ func StackRunning() (bool, error) {
 		return false, fmt.Errorf("hci socket: %w", err)
 	}
 	defer unix.Close(fd)
-	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: hciDevNone, Channel: unix.HCI_CHANNEL_MONITOR}); err != nil {
+	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: DevNone, Channel: unix.HCI_CHANNEL_MONITOR}); err != nil {
 		return false, fmt.Errorf("hci monitor: %w", err)
 	}
 	// The list is queued before bind returns, and ahead of any live traffic.

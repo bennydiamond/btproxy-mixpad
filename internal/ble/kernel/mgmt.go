@@ -52,8 +52,6 @@ const (
 )
 
 const (
-	hciDevNone = 0xffff
-
 	// Address types as the management interface and L2CAP sockets number them, which differ from ESPHome's.
 	bdAddrLEPublic = 1
 	bdAddrLERandom = 2

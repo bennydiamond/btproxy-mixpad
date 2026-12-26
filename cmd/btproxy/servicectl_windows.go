@@ -205,9 +205,16 @@ func serviceStatusText() string {
 	case st != windows.SERVICE_RUNNING:
 		return "Service stopped"
 	}
-	m := serviceStatus()
+	return serviceStatusLine(serviceStatus())
+}
+
+// serviceStatusLine is the menu line for the running service, from its status; m is nil if there is none.
+func serviceStatusLine(m map[string]string) string {
 	if m == nil {
 		return "Service running"
+	}
+	if b := m["API port blocked"]; b != "" && b != "none" {
+		return "Service: API port blocked: " + b
 	}
 	if strings.HasPrefix(m["Scanner"], "failed") {
 		return "Service: Bluetooth error, scanning stopped"
@@ -293,6 +300,13 @@ func runElevated(args []string) error {
 		return fmt.Errorf("exit code %d", code)
 	}
 	return nil
+}
+
+// elevatedServiceArgs is the command line for an elevated btproxy -service cmd on behalf of this process's user,
+// sid, whose settings file is config. Both go explicitly: an administrator other than the user may answer the
+// prompt, and the elevated btproxy then has that administrator's profile, settings file and token.
+func elevatedServiceArgs(cmd, sid, config string) []string {
+	return []string{"-service", cmd, "-service-user", sid, "-config", config}
 }
 
 // joinArgs quotes args into a Windows command line.

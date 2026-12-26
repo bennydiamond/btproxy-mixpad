@@ -42,7 +42,7 @@ func startKeyServer(t *testing.T, key []byte, rec *keyRecorder) net.Conn {
 	if rec != nil {
 		cfg.SetKey = rec.set
 	}
-	c := startServer(t, testAdapter{}, withConfig(cfg)).c
+	c := dialServer(t, testAdapter{}, withConfig(cfg)).c
 	c.SetDeadline(time.Now().Add(5 * time.Second))
 	return c
 }
@@ -51,6 +51,18 @@ func setKeyPayload(s string) []byte {
 	var e enc
 	e.str(1, s)
 	return e.b
+}
+
+// helloNoise sends Hello over nc and reads the answer, which every other message waits for.
+func helloNoise(t *testing.T, nc *noiseClient) {
+	t.Helper()
+	if nc.send == nil {
+		t.Fatal("handshake not completed")
+	}
+	nc.write(msgHelloRequest, nil)
+	if typ, _ := nc.read(); typ != msgHelloResponse {
+		t.Fatalf("got message %d, want HelloResponse", typ)
+	}
 }
 
 // setKeyNoise sends NoiseEncryptionSetKeyRequest over nc and returns the success field.
@@ -88,7 +100,7 @@ var newKey = base64.StdEncoding.EncodeToString(seq(0x40))
 // provisionable, then a session with the all-zeros key carries the new key.
 func TestProvisionOverZeroKey(t *testing.T) {
 	rec := &keyRecorder{}
-	tc := startServer(t, testAdapter{}, withConfig(Config{Name: "test", SetKey: rec.set}))
+	tc := dialServer(t, testAdapter{}, withConfig(Config{Name: "test", SetKey: rec.set}))
 	tc.send(msgHelloRequest, nil)
 	tc.expect(msgHelloResponse)
 	tc.send(msgDeviceInfoRequest, nil)
@@ -102,6 +114,7 @@ func TestProvisionOverZeroKey(t *testing.T) {
 	if nc.send == nil {
 		t.Fatalf("handshake with the all-zeros key not completed; server hello %q", hello)
 	}
+	helloNoise(t, nc)
 	if !setKeyNoise(t, nc, newKey) {
 		t.Fatal("key refused")
 	}
@@ -117,7 +130,7 @@ func TestProvisionOverZeroKey(t *testing.T) {
 // A key in plaintext is refused, though ESPHome still takes it until 2027.2.
 func TestProvisionRefusedInPlaintext(t *testing.T) {
 	rec := &keyRecorder{}
-	tc := startServer(t, testAdapter{}, withConfig(Config{Name: "test", SetKey: rec.set}))
+	tc := dialServer(t, testAdapter{}, withConfig(Config{Name: "test", SetKey: rec.set}))
 	tc.send(msgHelloRequest, nil)
 	tc.expect(msgHelloResponse)
 	tc.send(msgNoiseEncryptionSetKeyRequest, setKeyPayload(newKey))
@@ -132,7 +145,7 @@ func TestProvisionRefusedInPlaintext(t *testing.T) {
 // Without a key store the proxy claims no encryption support, so Home Assistant does not try, and a client with
 // the all-zeros key is told encryption is not configured.
 func TestNotProvisionable(t *testing.T) {
-	tc := startServer(t, testAdapter{}, withConfig(Config{Name: "test"}))
+	tc := dialServer(t, testAdapter{}, withConfig(Config{Name: "test"}))
 	tc.send(msgHelloRequest, nil)
 	tc.expect(msgHelloResponse)
 	tc.send(msgDeviceInfoRequest, nil)
@@ -153,6 +166,7 @@ func TestReplaceAndClearKey(t *testing.T) {
 	rec := &keyRecorder{}
 	c := startKeyServer(t, testPSK, rec)
 	nc, _, _ := noiseHandshakeAsClient(t, c, testPSK)
+	helloNoise(t, nc)
 	if fs := deviceInfoNoise(t, nc); fieldValue(fs, 19) != 1 || fieldValue(fs, 26) != 0 {
 		t.Fatalf("api_encryption_supported %d, provisionable %d", fieldValue(fs, 19), fieldValue(fs, 26))
 	}
@@ -180,6 +194,7 @@ func TestBadKeysRefused(t *testing.T) {
 	rec := &keyRecorder{}
 	c := startKeyServer(t, testPSK, rec)
 	nc, _, _ := noiseHandshakeAsClient(t, c, testPSK)
+	helloNoise(t, nc)
 	for _, k := range []string{"not base64!", base64.StdEncoding.EncodeToString(seq(0)[:16]),
 		base64.StdEncoding.EncodeToString(zeroKey[:])} {
 		if setKeyNoise(t, nc, k) {
@@ -200,7 +215,20 @@ func TestBadKeysRefused(t *testing.T) {
 func TestKeyFixed(t *testing.T) {
 	c := startKeyServer(t, testPSK, nil)
 	nc, _, _ := noiseHandshakeAsClient(t, c, testPSK)
+	helloNoise(t, nc)
 	if setKeyNoise(t, nc, newKey) {
 		t.Error("fixed key replaced")
 	}
+}
+
+// A Bluetooth message sent to the clients while Home Assistant opens its session with the all-zeros key must
+// not reach it in plaintext ahead of the server hello, which would break the handshake.
+func TestProvisionHandshakeNotBroadcastTo(t *testing.T) {
+	rec := &keyRecorder{}
+	tc := dialServer(t, testAdapter{}, withConfig(Config{Name: "test", SetKey: rec.set}))
+	waitFor(t, "the client", func() bool { return clientCount(tc.s) == 1 })
+	tc.s.broadcast(msgBTGATTNotifyDataResponse, encAddrHandleData(testAddr, 1, []byte{1}))
+	tc.c.SetDeadline(time.Now().Add(5 * time.Second))
+	nc, _, _ := noiseHandshakeAsClient(t, tc.c, zeroKey[:])
+	helloNoise(t, nc)
 }

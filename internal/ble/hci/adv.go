@@ -20,6 +20,9 @@ const (
 	// oldest is forgotten, and the next fragment it sends looks like a new advertisement: reports carry nothing
 	// that tells them apart.
 	fragSlots = 16
+	// fragFor is how long a fragmented extended advertisement waits for its next fragment. A fragment that is
+	// lost would otherwise make the device's next advertisement look like the rest of this one.
+	fragFor = 200 * time.Millisecond
 )
 
 // Extended advertising report event type bits (Core 5.x, Vol 4, Part E, 7.7.65.13).
@@ -111,6 +114,12 @@ func parseEvent(ev []byte, fn func(report)) {
 // key identifies an advertiser: address and address type, never 0.
 func (r *report) key() uint64 { return r.addr | uint64(r.addrType+1)<<48 }
 
+// frag is a device whose extended advertisement continues in the next report.
+type frag struct {
+	key uint64    // 0: free
+	at  time.Time // when its last fragment came
+}
+
 // held is a scannable advertisement waiting for its scan response.
 type held struct {
 	key  uint64 // 0: free
@@ -132,7 +141,7 @@ type decoder struct {
 	active bool // the scan is active, so scan responses come
 
 	held  [holdSlots]held
-	frags [fragSlots]uint64 // keys of devices whose extended advertisement continues in the next report
+	frags [fragSlots]frag
 	fragN int
 	buf   [ble.MaxAdvert]byte // data of the advertisement being emitted
 }
@@ -148,13 +157,13 @@ func (d *decoder) report(r report, now time.Time) {
 	// An extended advertisement longer than one event arrives in fragments. Only the first is used: the
 	// result is capped at ble.MaxAdvert anyway, and AD structures cut at the fragment's end are dropped.
 	if r.status == statusMore {
-		if d.inFragment(k, false) {
+		if d.inFragment(k, now, false) {
 			return
 		}
 		r.data = ble.WholeAD(r.data)
-		d.frags[d.fragN] = k
+		d.frags[d.fragN] = frag{k, now}
 		d.fragN = (d.fragN + 1) % fragSlots
-	} else if d.inFragment(k, true) {
+	} else if d.inFragment(k, now, true) {
 		return
 	}
 
@@ -185,15 +194,24 @@ func (d *decoder) report(r report, now time.Time) {
 	d.emit(ad)
 }
 
-// inFragment tells whether k has a fragmented advertisement in progress and, if done, forgets it.
-func (d *decoder) inFragment(k uint64, done bool) bool {
-	for i, f := range d.frags {
-		if f == k {
-			if done {
-				d.frags[i] = 0
-			}
-			return true
+// inFragment tells whether k has a fragmented advertisement in progress at now and, if done, forgets it. One
+// whose last fragment came fragFor ago or more is forgotten as lost.
+func (d *decoder) inFragment(k uint64, now time.Time, done bool) bool {
+	for i := range d.frags {
+		f := &d.frags[i]
+		if f.key != k {
+			continue
 		}
+		if now.Sub(f.at) >= fragFor {
+			f.key = 0
+			return false
+		}
+		if done {
+			f.key = 0
+		} else {
+			f.at = now
+		}
+		return true
 	}
 	return false
 }

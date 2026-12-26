@@ -330,7 +330,12 @@ func (m *matcher) String() string {
 		s = append(s, a)
 	}
 	for _, u := range m.short {
-		s = append(s, fmt.Sprintf("uuid:%04x", u))
+		// Four or eight digits, the forms parse takes: a 32-bit UUID such as 0x00010000 must not read as 10000.
+		if u > 0xffff {
+			s = append(s, fmt.Sprintf("uuid:%08x", u))
+		} else {
+			s = append(s, fmt.Sprintf("uuid:%04x", u))
+		}
 	}
 	for _, u := range m.long {
 		s = append(s, "uuid:"+u.String())

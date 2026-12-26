@@ -90,31 +90,63 @@ func TestRateLimit(t *testing.T) {
 	// The A record went out as an additional record of the browse answer and is held back with it.
 	r.handle(buildQuery(0, question{name: testSvc.host, qtype: typeA, qclass: classIN}), src, t0.Add(1100*time.Millisecond))
 	expect(3, "a record sent as additional")
-	// Unicast answers are limited per destination, and not by what was multicast.
+	// Unicast answers are limited per host, and not by what was multicast. Legacy queries are answered in full
+	// within the host's budget, since each resolver waits on its own port.
 	legacy := &net.UDPAddr{IP: net.IPv4(10, 0, 10, 20), Port: 40000}
 	legacy2 := &net.UDPAddr{IP: net.IPv4(10, 0, 10, 20), Port: 40001}
 	r.handle(browse, legacy, t0.Add(1200*time.Millisecond))
 	r.handle(browse, legacy2, t0.Add(1200*time.Millisecond))
 	expect(5, "legacy queries from two ports")
 	r.handle(browse, legacy, t0.Add(1300*time.Millisecond))
-	expect(5, "legacy query repeated")
+	expect(6, "legacy query repeated")
 	qu := buildQuery(0, question{name: serviceType, qtype: typePTR, qclass: classIN, unicast: true})
 	r.handle(qu, src, t0.Add(1400*time.Millisecond))
 	r.handle(qu, src, t0.Add(1500*time.Millisecond))
-	expect(6, "QU query repeated")
-	if p := f.pkts[5]; p.dst == nil || !p.dst.IP.Equal(src.IP) {
+	expect(7, "QU query repeated")
+	if p := f.pkts[6]; p.dst == nil || !p.dst.IP.Equal(src.IP) {
 		t.Errorf("QU answer sent to %v", p.dst)
 	}
 	// An announcement goes out regardless; stop is closed so that announce does one round.
 	close(r.stop)
 	r.announce()
-	expect(7, "announcement")
-	if p := f.pkts[6]; p.dst != nil || p.iface != "a" || p.ttl != ttlOther {
+	expect(8, "announcement")
+	if p := f.pkts[7]; p.dst != nil || p.iface != "a" || p.ttl != ttlOther {
 		t.Errorf("announcement %+v", p)
 	}
 	// It counts as the records' last multicast.
 	r.handle(browse, src, time.Now().Add(500*time.Millisecond))
-	expect(7, "query after the announcement")
+	expect(8, "query after the announcement")
+}
+
+// TestLegacyFlood sends legacy queries from many ports of one host: they share one budget and add no entries per
+// port, and expired entries are swept once a second rather than on every query.
+func TestLegacyFlood(t *testing.T) {
+	r, f := newTestResponder(t, ifA)
+	browse := buildQuery(0, question{name: serviceType, qtype: typePTR, qclass: classIN})
+	t0 := time.Now()
+	r.handle(browse, &net.UDPAddr{IP: net.IPv4(10, 0, 10, 20), Port: port}, t0)
+	stale := "x|y"
+	r.sent[stale] = t0.Add(-2 * time.Second)
+	n := len(r.sent)
+	for p := range 1000 {
+		r.handle(browse, &net.UDPAddr{IP: net.IPv4(10, 0, 10, 30), Port: 40000 + p}, t0.Add(time.Duration(p)*time.Millisecond/2))
+	}
+	if got := f.count(); got != 1+legacyMax {
+		t.Errorf("%d packets, want %d", got, 1+legacyMax)
+	}
+	if got := len(r.sent) - n; got > legacyMax {
+		t.Errorf("%d entries added by one host, want at most %d", got, 8)
+	}
+	if _, ok := r.sent[stale]; !ok {
+		t.Error("swept within a second of the last sweep")
+	}
+	r.handle(browse, &net.UDPAddr{IP: net.IPv4(10, 0, 10, 30), Port: 50000}, t0.Add(time.Second))
+	if _, ok := r.sent[stale]; ok {
+		t.Error("not swept a second later")
+	}
+	if got := f.count(); got != 2+legacyMax {
+		t.Errorf("%d packets after a second, want %d", got, 2+legacyMax)
+	}
 }
 
 // TestCloseStopsAnnounce closes the responder while an announcement round is between interfaces: the goodbyes

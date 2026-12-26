@@ -63,8 +63,7 @@ func serviceMain(a *app) bool {
 		return false
 	}
 	restoreUIState(a)
-	go a.run()
-	err := svc.Run(serviceName, &service{a: a})
+	err := svc.Run(serviceName, &service{a: a, run: a.run})
 	if err != nil {
 		a.log.Error("service", "err", err)
 		os.Exit(1)
@@ -72,15 +71,28 @@ func serviceMain(a *app) bool {
 	return true
 }
 
-// service is the handler the service control manager talks to.
-type service struct{ a *app }
+// service is the handler the service control manager talks to. run serves the proxy; nil in tests.
+type service struct {
+	a   *app
+	run func()
+}
 
 // Execute reports the service running and turns Stop and Shutdown into a.stop. a.stop ends with serviceExit,
 // which sends here whether to restart: the service then stops with exit code 1, which the recovery actions
-// that install sets take as a failure, so the service control manager starts it again.
+// that install sets take as a failure, so the service control manager starts it again. A Stop or Shutdown
+// while a restart is under way finds a.stop done already, and turns the restart into a plain stop.
 func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
 	const accepts = svc.AcceptStop | svc.AcceptShutdown | svc.AcceptPowerEvent
 	status <- svc.Status{State: svc.Running, Accepts: accepts}
+	// The proxy starts only once the service control manager has the report: an error at the start (fatal,
+	// os.Exit) before it would end the service while it starts, which the recovery actions do not count as a
+	// failure, so nothing would restart it (#134). svc takes a status from the channel and then reports it, so
+	// the second send returns once the first is reported.
+	status <- svc.Status{State: svc.Running, Accepts: accepts}
+	if s.run != nil {
+		go s.run()
+	}
+	stopped := false
 	for {
 		select {
 		case c := <-req:
@@ -88,6 +100,7 @@ func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 			case svc.Interrogate:
 				status <- c.CurrentStatus
 			case svc.Stop, svc.Shutdown:
+				stopped = true
 				status <- svc.Status{State: svc.StopPending, WaitHint: 10000}
 				reason := "service stop"
 				if c.Cmd == svc.Shutdown {
@@ -103,7 +116,7 @@ func (s *service) Execute(_ []string, req <-chan svc.ChangeRequest, status chan<
 				}
 			}
 		case restart := <-serviceStop:
-			if restart {
+			if restart && !stopped {
 				return true, 1
 			}
 			return false, 0
@@ -129,7 +142,7 @@ func serviceConfig() string { return filepath.Join(serviceDataDir(), "config.jso
 // administrators may change it: the service runs as SYSTEM. The user (-service-user, or whoever runs install)
 // may start and stop the service and read its settings and log, which is what the tray needs. update replaces
 // the service's copy of btproxy with this executable and keeps everything else. uninstall copies the service's
-// settings back.
+// settings back, to -config, for the user.
 func serviceCommand(cmd string, a *app) (string, error) {
 	switch cmd {
 	case "install":
@@ -145,12 +158,17 @@ func serviceCommand(cmd string, a *app) (string, error) {
 	case "update":
 		return updateService()
 	case "uninstall":
-		return uninstallService(a.configPath)
+		user, err := serviceUser(a.str("service-user"))
+		if err != nil {
+			return "", err
+		}
+		return uninstallService(a.configPath, user)
 	}
 	return "", fmt.Errorf("unknown command %q: install, update or uninstall", cmd)
 }
 
-// serviceUser is the SID the service grants control to: the one given, or this process's user.
+// serviceUser is the SID the service grants control to, and uninstall gives the settings file to: the one given,
+// or this process's user.
 func serviceUser(given string) (*windows.SID, error) {
 	if given != "" {
 		sid, err := windows.StringToSid(given)
@@ -288,8 +306,8 @@ func setUpService(s *mgr.Service, exe string, user *windows.SID) (string, error)
 }
 
 // uninstallService stops and removes the service and the firewall rule, and copies the service's settings file
-// to back, the settings file of the btproxy started at logon. The service's files stay.
-func uninstallService(back string) (string, error) {
+// to back, the settings file of user's btproxy started at logon. The service's files stay.
+func uninstallService(back string, user *windows.SID) (string, error) {
 	m, err := mgr.Connect()
 	if err != nil {
 		return "", elevated(err)
@@ -315,7 +333,7 @@ func uninstallService(back string) (string, error) {
 	}
 	msg := "Removed the btproxy service. Its settings and log stay in " + serviceDataDir()
 	if b, err := os.ReadFile(serviceConfig()); err == nil {
-		if err := saveFile(back, b); err != nil {
+		if err := saveFile(back, b, user); err != nil {
 			msg += "\nCould not copy its settings to " + back + ": " + err.Error()
 		}
 	}
@@ -583,7 +601,9 @@ func grantControl(h windows.Handle, user *windows.SID) error {
 }
 
 // copySettings makes to a copy of from, replacing what the service had: the settings go with the switch from
-// the tray. With no from, to goes too, and the service starts with the defaults.
+// the tray. With no from, to goes too, and the service starts with the defaults. from must be a settings file:
+// read as administrator, from where the user names it, it could be a link to a file the user may not read,
+// which the copy would then let them read.
 func copySettings(from, to string) error {
 	b, err := os.ReadFile(from)
 	if errors.Is(err, os.ErrNotExist) {
@@ -594,16 +614,19 @@ func copySettings(from, to string) error {
 	} else if err != nil {
 		return err
 	}
+	if _, err := parseConfig(b); err != nil {
+		return fmt.Errorf("%s is not a settings file: %w", from, err)
+	}
 	return os.WriteFile(to, b, 0o600)
 }
 
-// saveFile writes a settings file for its owner and SYSTEM only.
-func saveFile(path string, b []byte) error {
+// saveFile writes a settings file for user and SYSTEM only.
+func saveFile(path string, b []byte, user *windows.SID) error {
 	if err := makeConfigDir(path); err != nil {
 		return err
 	}
 	if err := os.WriteFile(path, b, 0o600); err != nil {
 		return err
 	}
-	return protectFile(path)
+	return protectFileFor(path, user.String())
 }

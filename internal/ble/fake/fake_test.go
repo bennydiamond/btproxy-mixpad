@@ -26,6 +26,32 @@ func TestUnpair(t *testing.T) {
 	}
 }
 
+// TestAdaptersApart checks that a disconnected connection leaves its adapter, and that unpairing on one adapter
+// leaves another's connection open.
+func TestAdaptersApart(t *testing.T) {
+	ev := ble.Events{Notification: func(uint16, []byte) {}, Disconnected: func(error) {}}
+	a, b := &Adapter{}, &Adapter{}
+	c, err := a.Connect(FakeAddr, 1, ev)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := b.Unpair(FakeAddr); err != nil {
+		t.Fatal(err)
+	}
+	if err := a.SetConnParams(FakeAddr, ble.ConnParams{MinInterval: 6, MaxInterval: 6, Timeout: 100}); err != nil {
+		t.Fatalf("connection closed by another adapter's unpair: %v", err)
+	}
+	if err := c.Disconnect(); err != nil {
+		t.Fatal(err)
+	}
+	a.mu.Lock()
+	n := len(a.conns)
+	a.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d connections left after Disconnect", n)
+	}
+}
+
 // TestNotifyRestart turns notifications off and on again before the first one is sent: one loop must run,
 // not two, and turning them off stops it.
 func TestNotifyRestart(t *testing.T) {

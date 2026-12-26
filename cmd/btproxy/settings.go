@@ -7,6 +7,8 @@ import (
 	"maps"
 	"net"
 	"os"
+	"path"
+	"path/filepath"
 	"runtime"
 	"slices"
 	"strconv"
@@ -17,6 +19,7 @@ import (
 
 	"github.com/yuzi-co/btproxy/internal/api"
 	"github.com/yuzi-co/btproxy/internal/ble"
+	"github.com/yuzi-co/btproxy/internal/fsx"
 	"github.com/yuzi-co/btproxy/internal/logx"
 	"github.com/yuzi-co/btproxy/internal/mdns"
 	"github.com/yuzi-co/btproxy/internal/ui"
@@ -40,7 +43,7 @@ type setting struct {
 	kind        ui.Kind // Select or Secret; Bool and Number follow def
 	options     []string
 	backend     string               // shown only with these comma-separated backends; "" for all
-	readOnly    bool                 // shown, but changed only in the settings file or on the command line
+	readOnly    string               // why the page shows it locked: only the settings file or the command line change it
 	check       func(v string) error // validation on the page beyond what the type needs
 
 	// README's flag table.
@@ -66,6 +69,11 @@ func settingsTable() []setting {
 			section: "Device", label: "MAC (unique id)", help: "Home Assistant keys the device on it. Empty: detected.",
 			check: checkMAC, doc: "unique id Home Assistant keys the device on",
 			docDefault: "first interface MAC that is neither locally administered nor a hypervisor's"},
+		{name: "bt-mac", def: "",
+			usage:   "Bluetooth address reported to Home Assistant, which tells proxies apart by it, for an adapter that reads 00:00:00:00:00:00 (default: the adapter's; further adapters: their own)",
+			section: "Device", label: "Bluetooth address", help: "Home Assistant tells proxies apart by it. Empty: the adapter's.",
+			check: checkBTMAC, doc: "Bluetooth address reported to Home Assistant, for an adapter without one",
+			docDefault: "the adapter's"},
 		{name: "update-check", def: true,
 			usage:   "show the latest btproxy version in Home Assistant: from GitHub on Windows, from the apt or opkg package lists on Linux",
 			section: "Device", label: "Check for updates",
@@ -118,9 +126,9 @@ func settingsTable() []setting {
 			usage: "ignore run-time scan mode changes from Home Assistant",
 			doc:   "ignore run-time scan mode changes from Home Assistant"},
 		{name: "adv-allow", def: "",
-			usage:   "forward only advertisements matching one of these comma-separated entries: MAC, OUI or prefix (AA:BB:CC, AA:BB:CC:DD:*), uuid:fe95, mfr:0x004c (default: all)",
+			usage:   "forward only advertisements matching one of these comma-separated entries: MAC, OUI or prefix (AA:BB:CC, AA:BB:CC:DD:*), uuid:fe95, mfr:0x004c, ibeacon:<uuid>[:major:minor], eddystone:<hex>, altbeacon:<hex> (default: all)",
 			section: "Bluetooth", label: "Forward only advertisements from",
-			help: "Comma-separated MACs, prefixes (AA:BB:CC), uuid:fe95 or mfr:0x004c. Empty: all.", check: checkAdvAllow,
+			help: "Comma-separated MACs, prefixes (AA:BB:CC), uuid:fe95, mfr:0x004c or ibeacon:<uuid>. Empty: all.", check: checkAdvAllow,
 			doc: "see [Advertisement filter](#advertisement-filter)"},
 		{name: "adv-deny", def: "", usage: "drop advertisements matching one of these entries (as -adv-allow; deny wins)",
 			section: "Bluetooth", label: "Drop advertisements from", help: "As above; deny wins.", check: checkAdvDeny,
@@ -128,6 +136,12 @@ func settingsTable() []setting {
 		{name: "adv-deny-random", def: false,
 			usage:   "drop advertisements from private (resolvable and non-resolvable) random addresses, phones included",
 			section: "Bluetooth", label: "Drop advertisements from random addresses (phones)", docWith: "adv-allow"},
+		{name: "ble-adv", def: false,
+			usage:   "send BLE advertisements for Home Assistant's ble_adv integration, which drives lamps and fans with a copied remote-control packet; needs CAP_NET_RAW",
+			section: "Bluetooth", label: "Send BLE advertisements for Home Assistant (ble_adv)",
+			help:    "Offers the adv_svc services Home Assistant's ble_adv integration calls to replay a remote-control packet. Use with an encryption key.",
+			backend: "kernel",
+			doc:     "send advertisements for Home Assistant's `ble_adv` integration; see [BLE advertisements for ble_adv](#ble-advertisements-for-ble_adv)"},
 		{name: "scan-pause-on-connect", def: true, usage: "stop scanning while a connection is being made, like ESPHome",
 			section: "Bluetooth", label: "Pause scanning while connecting", backend: "bluez,kernel,winrt",
 			doc: "stop scanning while connecting; see [Scan pause and connect retries](#scan-pause-and-connect-retries)"},
@@ -140,6 +154,23 @@ func settingsTable() []setting {
 			section: "Bluetooth", label: "Wait before the first connect retry", backend: "bluez,kernel,winrt",
 			help: "Such as 1s; doubles before each further retry.", check: checkDelay,
 			doc: "wait before the first connect retry; doubles before each further one"},
+		{name: "conn-interval", def: "",
+			usage:   "hold each connection at this LE connection interval, or a range such as 7.5ms-15ms, in steps of 1.25ms from 7.5ms to 4s, instead of the one the device asks for (default: the device's)",
+			section: "Bluetooth", label: "Connection interval", backend: "bluez,kernel,winrt", check: checkConnInterval,
+			help:       "Such as 7.5ms, or a range such as 7.5ms-15ms. Empty: as the device asks.",
+			doc:        "hold connections at this interval, such as `7.5ms`; see [Connection parameters](#connection-parameters)",
+			docDefault: "the device's"},
+		{name: "conn-latency", def: 0, usage: "with -conn-interval: peripheral latency, the connection events a device may skip, up to 499",
+			section: "Bluetooth", label: "Peripheral latency", backend: "bluez,kernel,winrt", check: checkConnLatency,
+			docWith: "conn-interval"},
+		{name: "conn-supervision-timeout", def: 4 * time.Second,
+			usage:   "with -conn-interval: supervision timeout, in steps of 10ms from 100ms to 32s, and more than twice the interval times 1 + latency",
+			section: "Bluetooth", label: "Supervision timeout", backend: "bluez,kernel,winrt", check: checkSupervisionTimeout,
+			help: "Such as 4s; more than twice the interval times 1 + latency.", docWith: "conn-interval"},
+		{name: "conn-devices", def: "",
+			usage:   "with -conn-interval: only for these comma-separated devices, MAC or prefix as for -adv-allow (default: all)",
+			section: "Bluetooth", label: "Connection parameters for", backend: "bluez,kernel,winrt", check: checkConnDevices,
+			help: "Comma-separated MACs or prefixes (AA:BB:CC). Empty: all devices.", docWith: "conn-interval"},
 		{name: "adapter", def: "hci0", usage: "Bluetooth adapter, or a comma-separated list served as one device each; adapters joined with + are pooled into one device",
 			section: "Linux", label: "Adapters", backend: "bluez,kernel",
 			help: "Comma-separated for a device each, such as hci0,hci1; joined with + for one device, such as hci0+hci1.",
@@ -157,7 +188,7 @@ func settingsTable() []setting {
 			docDefault: "`3m`"},
 		{name: "bluetoothd-restart", def: "",
 			usage:   "shell command that restarts bluetoothd when scanning keeps stalling or it stops answering",
-			section: "Linux", label: "bluetoothd restart command", backend: "bluez", readOnly: true,
+			section: "Linux", label: "bluetoothd restart command", backend: "bluez", readOnly: "Runs a shell command",
 			doc: "command run when `bluetoothd` hangs, such as `\"/etc/init.d/bluetoothd restart\"` or `\"systemctl restart bluetooth\"`"},
 		{name: "usb-reset", def: false, usage: "reset the adapter's USB device when nothing else brings scanning back",
 			section: "Linux", label: "Reset the USB device when nothing else brings scanning back", backend: "bluez,kernel",
@@ -168,9 +199,9 @@ func settingsTable() []setting {
 			help: "Wi-Fi next to the adapter: a channel such as 6, or centre/width in MHz such as 2447/40. Empty: none.",
 			doc:  "keep connections off the BLE channels these Wi-Fi channels overlap; see [Wi-Fi next to the adapter](#wi-fi-next-to-the-adapter)"},
 		{name: "bond-dir", def: "/etc/btproxy", usage: "directory for the keys of bonded devices",
-			section: "Linux", label: "Directory for bonded devices' keys", backend: "kernel",
-			help: "Bonds already in the old directory stay there, so devices may need pairing again.",
-			doc:  "keys of bonded devices"},
+			section: "Linux", label: "Directory for bonded devices' keys", backend: "kernel", check: checkBondDir,
+			help:     "Bonds already in the old directory stay there, so devices may need pairing again.",
+			readOnly: "The proxy creates this directory and writes to it", doc: "keys of bonded devices"},
 		{name: "config", def: defaultConfig,
 			usage: "settings file (flat JSON of flag values); flags on the command line override it, the settings page saves it",
 			doc:   "settings file", docDefault: "Windows: `%LOCALAPPDATA%\\btproxy\\config.json`"},
@@ -299,6 +330,36 @@ func checkMAC(v string) error {
 	return nil
 }
 
+// checkBondDir refuses a relative -bond-dir, which would follow the working directory. The kernel backend, the
+// one that uses it, is Linux only, so the path is a slash-separated one on every OS.
+func checkBondDir(v string) error {
+	if !path.IsAbs(v) {
+		return errors.New("not an absolute path")
+	}
+	return nil
+}
+
+// parseBTMAC reads -bt-mac; "" is 0, for the adapter's own address. All zeros, the address -bt-mac is there to
+// replace, is refused rather than taken as unset.
+func parseBTMAC(v string) (uint64, error) {
+	if v == "" {
+		return 0, nil
+	}
+	m, err := ble.ParseMAC(v)
+	if err != nil {
+		return 0, errors.New("not a MAC such as AA:BB:CC:DD:EE:FF")
+	}
+	if m == 0 {
+		return 0, errors.New("00:00:00:00:00:00 is no address; give the one to report")
+	}
+	return m, nil
+}
+
+func checkBTMAC(v string) error {
+	_, err := parseBTMAC(v)
+	return err
+}
+
 func checkListen(v string) error {
 	for _, a := range strings.Split(v, ",") {
 		_, port, err := net.SplitHostPort(strings.TrimSpace(a))
@@ -351,6 +412,52 @@ func checkConnections(v string) error {
 		return errors.New("out of range")
 	}
 	return nil
+}
+
+// The connection parameter checks take each field alone; validateSettings checks them together.
+
+func checkConnInterval(v string) error {
+	_, err := ble.ParseConnParams(v, 0, ble.SupervisionTimeout(ble.MaxSupervisionTimeout))
+	return err
+}
+
+func checkConnLatency(v string) error {
+	if n, _ := strconv.Atoi(v); n > ble.MaxConnLatency {
+		return fmt.Errorf("at most %d", ble.MaxConnLatency)
+	}
+	return nil
+}
+
+func checkSupervisionTimeout(v string) error {
+	d, _ := time.ParseDuration(v)
+	_, err := ble.ParseConnParams("7.5ms", 0, d)
+	return err
+}
+
+func checkConnDevices(v string) error {
+	_, err := ble.ParseAddrList(v)
+	return err
+}
+
+// connParams reads the connection parameter flags; nil without -conn-interval.
+func connParams(interval, latency, timeout, devices string) (*ble.ConnParamsOverride, error) {
+	n, err := strconv.Atoi(latency)
+	if err != nil {
+		return nil, fmt.Errorf("conn-latency: %w", err)
+	}
+	d, err := time.ParseDuration(timeout)
+	if err != nil {
+		return nil, fmt.Errorf("conn-supervision-timeout: %w", err)
+	}
+	p, err := ble.ParseConnParams(interval, n, d)
+	if err != nil || p == nil {
+		return nil, err
+	}
+	devs, err := ble.ParseAddrList(devices)
+	if err != nil {
+		return nil, err
+	}
+	return &ble.ConnParamsOverride{ConnParams: *p, Devices: devs}, nil
 }
 
 func checkDelay(v string) error {
@@ -407,6 +514,7 @@ type app struct {
 	config     map[string]string // the settings file as loaded or last saved
 	configErr  error
 	nodes      []appNode
+	blocked    []string // listen addresses that could not be bound yet
 	responders []*mdns.Responder
 	uiAddr     string // the settings page's address, once it serves
 	uiToken    string
@@ -426,6 +534,7 @@ type app struct {
 }
 
 type appNode struct {
+	index   int // in the planned nodes
 	name    string
 	adapter ble.Adapter
 	addr    string // listen address
@@ -508,12 +617,18 @@ func loadConfig(path string) (map[string]string, error) {
 	return m, nil
 }
 
-// saveConfig writes a settings file through a temporary file, so a crash leaves the old one. It is
-// readable by its owner only, set before anything is written: it may hold the encryption key.
+// saveConfig writes a settings file, which may hold the encryption key.
 func saveConfig(path string, m map[string]string) error {
 	if err := makeConfigDir(path); err != nil {
 		return err
 	}
+	return writePrivate(path, formatConfig(m))
+}
+
+// writePrivate replaces a file through a temporary one, so a crash leaves the old one. It is readable by its
+// owner only, set before anything is written. Both are synced, as a power cut on router flash can otherwise
+// lose the new file and bring the proxy back with old settings or without its key.
+func writePrivate(path string, b []byte) error {
 	tmp := path + ".tmp"
 	os.Remove(tmp) // left by a crash, possibly with other permissions
 	f, err := os.OpenFile(tmp, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
@@ -522,7 +637,10 @@ func saveConfig(path string, m map[string]string) error {
 	}
 	err = protectFile(tmp)
 	if err == nil {
-		_, err = f.Write(formatConfig(m))
+		_, err = f.Write(b)
+	}
+	if err == nil {
+		err = f.Sync()
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -532,8 +650,9 @@ func saveConfig(path string, m map[string]string) error {
 	}
 	if err != nil {
 		os.Remove(tmp)
+		return err
 	}
-	return err
+	return fsx.SyncDir(filepath.Dir(path))
 }
 
 // applyConfig sets the flags named in cfg, except those given on the command line. Names that are not settings
@@ -560,10 +679,24 @@ func (a *app) keyElsewhere() bool {
 	return a.cmdline["encryption-key-file"] || os.Getenv("BTPROXY_ENCRYPTION_KEY") != ""
 }
 
-func (a *app) addNode(name string, adapter ble.Adapter, l net.Listener, srv *api.Server) {
+// addNode adds the node with the planned index i once it serves, in its place among the others: one whose port
+// was blocked comes in late.
+func (a *app) addNode(i int, name string, adapter ble.Adapter, l net.Listener, srv *api.Server) {
 	a.mu.Lock()
-	a.nodes = append(a.nodes, appNode{name: name, adapter: adapter, addr: l.Addr().String(), srv: srv})
-	a.mu.Unlock()
+	defer a.mu.Unlock()
+	n := appNode{index: i, name: name, adapter: adapter, addr: l.Addr().String(), srv: srv}
+	at, _ := slices.BinarySearchFunc(a.nodes, i, func(n appNode, i int) int { return n.index - i })
+	a.nodes = slices.Insert(a.nodes, at, n)
+}
+
+// firstAdapter returns the adapter of the first planned node, nil until it serves.
+func (a *app) firstAdapter() ble.Adapter {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if len(a.nodes) == 0 || a.nodes[0].index != 0 {
+		return nil
+	}
+	return a.nodes[0].adapter
 }
 
 // envUI carries the settings page's address and token across a restart, so the open page finds it again.
@@ -608,24 +741,6 @@ func (a *app) startUI(addr, password string, useToken bool) error {
 	srv := ui.New(settingsPage{a}, ui.Options{Password: password, Token: token, Log: a.log})
 	go srv.Serve(l)
 	return nil
-}
-
-// settingsURL is the page's address to open in a browser, "" while it does not serve.
-func (a *app) settingsURL() string {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.uiAddr == "" {
-		return ""
-	}
-	host, port, _ := net.SplitHostPort(a.uiAddr)
-	if ip := net.ParseIP(host); ip == nil || ip.IsUnspecified() {
-		host = "127.0.0.1"
-	}
-	u := "http://" + net.JoinHostPort(host, port) + "/"
-	if a.uiToken != "" {
-		u += "login?t=" + a.uiToken
-	}
-	return u
 }
 
 func loopbackAddr(addr string) bool {
@@ -719,8 +834,11 @@ func plural(n int, one string) string {
 	return strconv.Itoa(n) + " " + one + "s"
 }
 
-// statusText is the one-line status of the tray menu.
-func statusText(st api.Status, nodes int) string {
+// statusText is the one-line status of the tray menu. blocked are the API addresses not bound yet.
+func statusText(st api.Status, nodes int, blocked []string) string {
+	if len(blocked) > 0 {
+		return "API port blocked: " + strings.Join(blocked, ", ")
+	}
 	if nodes == 0 {
 		return "Starting"
 	}
@@ -750,12 +868,23 @@ func (p settingsPage) Status() []ui.KV {
 		{Key: "Advertisements", Value: strconv.FormatFloat(float64(st.AdvertRate), 'f', 1, 32) + "/s"},
 		{Key: "Scanner", Value: scanner},
 	}
+	// Both rows are always there: the open page updates the rows it has, and adds or removes none.
+	serving := "none"
 	if len(nodes) > 0 {
 		var names []string
 		for _, n := range nodes {
 			names = append(names, n.name+" on "+n.addr)
 		}
-		kv = append(kv, ui.KV{Key: "Serving", Value: strings.Join(names, ", ")})
+		serving = strings.Join(names, ", ")
+	}
+	kv = append(kv, ui.KV{Key: "Serving", Value: serving})
+	if listenRetries {
+		// Why is in the log and under Last problem; the control tray shows the addresses as they are.
+		blocked := "none"
+		if b := a.blockedAddrs(); len(b) > 0 {
+			blocked = strings.Join(b, ", ")
+		}
+		kv = append(kv, ui.KV{Key: "API port blocked", Value: blocked})
 	}
 	last := "none"
 	if line, at := a.problems.lastProblem(); line != "" {
@@ -812,15 +941,16 @@ func (a *app) field(s setting) ui.Field {
 		f.Locked = "Set on the command line (-" + s.name + "); remove the flag to change it here."
 	case s.name == "encryption-key" && a.keyElsewhere():
 		f.Locked = "Set by -encryption-key-file or $BTPROXY_ENCRYPTION_KEY."
-	case s.readOnly:
-		f.Locked = "Runs a shell command, so it is changed in the settings file or on the command line only."
+	case s.readOnly != "":
+		f.Locked = s.readOnly + ", so it is changed in the settings file or on the command line only."
 	}
-	if s.name == "mac" {
-		a.mu.Lock()
-		if len(a.nodes) > 0 {
-			f.Placeholder = "detected: " + hostMAC(a.nodes[0].adapter)
+	if first := a.firstAdapter(); first != nil {
+		switch s.name {
+		case "mac":
+			f.Placeholder = "detected: " + hostMAC(first)
+		case "bt-mac":
+			f.Placeholder = "adapter: " + ble.FormatMAC(first.MAC())
 		}
-		a.mu.Unlock()
 	}
 	return f
 }
@@ -843,6 +973,13 @@ func (p settingsPage) Save(values map[string]string) (map[string]string, bool, e
 			delete(errs, k) // a problem in a locked field is not the form's to fix
 		}
 	}
+	for _, k := range []string{"listen", "metrics"} {
+		if v, ok := values[k]; ok && errs[k] == "" && v != a.flagValue(k) {
+			if err := checkPorts(v); err != nil {
+				errs[k] = err.Error()
+			}
+		}
+	}
 	if v, ok := values["autostart"]; ok && len(errs) == 0 {
 		if err := setAutostartFromUI(v == "true"); err != nil {
 			errs["autostart"] = err.Error()
@@ -859,8 +996,11 @@ func (p settingsPage) Save(values map[string]string) (map[string]string, bool, e
 	maps.Copy(cfg, a.config)
 	for k, v := range values {
 		s, ok := pageSetting(a.table, k)
-		if !ok || s.readOnly {
+		if !ok || s.readOnly != "" {
 			continue
+		}
+		if k == "encryption-key" && v == a.flagValue(k) {
+			continue // the form's key is the one the proxy runs with; Home Assistant may have set another since
 		}
 		if v == a.fs.Lookup(k).DefValue {
 			delete(cfg, k)
@@ -897,6 +1037,17 @@ func validateSettings(table []setting, v map[string]string) map[string]string {
 			err = s.check(v[s.name])
 		}
 		set(s.name, err)
+	}
+	// Together, the supervision timeout must outlast the interval and latency. The error goes on each of the three,
+	// so that the field edited shows it: Save drops the errors of the others.
+	conn := []string{"conn-interval", "conn-latency", "conn-supervision-timeout", "conn-devices"}
+	if !slices.ContainsFunc(conn, func(k string) bool { return errs[k] != "" }) {
+		if _, err := connParams(v["conn-interval"], v["conn-latency"], v["conn-supervision-timeout"],
+			v["conn-devices"]); err != nil {
+			for _, k := range conn[:3] {
+				set(k, err)
+			}
+		}
 	}
 	if _, err := planNodes(v["adapter"], v["listen"], v["name"], v["friendly-name"]); err != nil {
 		if strings.Contains(err.Error(), "adapter") {

@@ -5,7 +5,7 @@
 #   make -f Makefile.mixpad test
 
 # The upstream release the mixpad branch is based on; raise it when merging a newer one.
-UPSTREAM_VERSION := 0.10.0
+UPSTREAM_VERSION := 0.12.0-beta1
 COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null)
 DIRTY := $(shell git diff --quiet HEAD -- 2>/dev/null || echo .dirty)
 VERSION ?= $(UPSTREAM_VERSION)-mixpad$(if $(COMMIT),+$(COMMIT)$(DIRTY))

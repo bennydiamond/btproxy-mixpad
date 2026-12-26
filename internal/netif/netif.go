@@ -46,7 +46,7 @@ type Adapter struct {
 // vpnWords mark the drivers of VPNs and tunnels, which are skipped even with a gateway: multicast does not
 // cross them, and a full-tunnel VPN has one.
 var vpnWords = []string{"tap-windows", "openvpn", "wireguard", "wintun", "tailscale", "zerotier", "anyconnect",
-	"globalprotect", "fortinet", "forticlient", "juniper", "pangp", "nordlynx", "npcap loopback", "loopback",
+	"globalprotect", "fortinet", "forticlient", "juniper", "pangp", "nordlynx", "loopback",
 	"kernel debug"}
 
 // virtualWords mark hypervisor and container adapters. These are skipped only without a gateway: the host

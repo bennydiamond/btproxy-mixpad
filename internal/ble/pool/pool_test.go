@@ -182,6 +182,7 @@ var _ interface {
 	ble.ModeScanner
 	ble.ConnParamsSetter
 	ble.ConnParamsSupport
+	ble.ConnParamsHolder
 	ble.RecoveryCounter
 	ble.StackRestarter
 	ble.AdvertSourcer
@@ -221,6 +222,32 @@ func TestOwnerSilentHandsOver(t *testing.T) {
 	b.advert(dev, -91)
 	if want := []int8{-50, -90, -91}; !slices.Equal(got(), want) {
 		t.Errorf("forwarded %v, want %v", got(), want)
+	}
+}
+
+// An advertisement without an RSSI (0) cannot be compared: it does not take a device over, does not erase the
+// member's last reading, and a reading takes over from an owner that has none.
+func TestAdvertWithoutRSSI(t *testing.T) {
+	p, a, b, c := newTest(t, 3)
+	got := scanning(t, p)
+	a.advert(dev, -60) // first: A owns it
+	b.advert(dev, 0)   // no RSSI: still A's
+	a.advert(dev, -61)
+	a.advert(dev, 0)   // the owner's, without a reading
+	b.advert(dev, -57) // not louder than A's last reading by 5
+	c.add(11 * time.Second)
+	b.advert(dev, 0) // A silent: B's
+	b.advert(dev, -58)
+	if want := []int8{-60, -61, 0, 0, -58}; !slices.Equal(got(), want) {
+		t.Errorf("forwarded %v, want %v", got(), want)
+	}
+
+	const dev2 = dev + 1
+	b.advert(dev2, 0)   // first, without a reading: B owns it
+	a.advert(dev2, -90) // a reading beats none: A's
+	b.advert(dev2, -88) // B now needs the margin
+	if want := []int8{0, -90}; !slices.Equal(got()[5:], want) {
+		t.Errorf("forwarded %v, want %v", got()[5:], want)
 	}
 }
 
@@ -276,6 +303,20 @@ func TestConnectStaleRSSI(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(a.connected()) != 1 {
+		t.Errorf("A %v, B %v", a.connected(), b.connected())
+	}
+}
+
+// A member that heard the device without an RSSI goes after one with a reading.
+func TestConnectUnknownRSSI(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	scanning(t, p)
+	b.advert(dev, -80)
+	a.advert(dev, 0)
+	if _, err := p.Connect(dev, 0, ble.Events{}); err != nil {
+		t.Fatal(err)
+	}
+	if len(a.connected()) != 0 || len(b.connected()) != 1 {
 		t.Errorf("A %v, B %v", a.connected(), b.connected())
 	}
 }
@@ -465,6 +506,38 @@ func TestSweep(t *testing.T) {
 	}
 }
 
+// A flood of random addresses within forgetAfter stays within maxSeen, and a device heard after it still routes.
+func TestSeenCapped(t *testing.T) {
+	p, a, b, _ := newTest(t, 3)
+	got := scanning(t, p)
+	for i := range 2 * maxSeen {
+		a.advert(dev+1+uint64(i), -60)
+	}
+	p.mu.Lock()
+	n := len(p.seen)
+	p.mu.Unlock()
+	if n > maxSeen {
+		t.Errorf("%d devices", n)
+	}
+	a.advert(dev, -60)
+	b.advert(dev, -62) // not louder: still A's
+	if g := got(); len(g) != 2*maxSeen+1 {
+		t.Errorf("forwarded %d", len(g))
+	}
+}
+
+// BenchmarkRouteFlood routes advertisements from addresses that are all new, as BLE spam sends them.
+func BenchmarkRouteFlood(b *testing.B) {
+	p := newPool([]Member{{"hci0", newStub(0x1)}, {"hci1", newStub(0x2)}}, 3, logx.Discard())
+	now := time.Unix(1_000_000, 0)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	b.ReportAllocs()
+	for i := 0; b.Loop(); i++ {
+		p.route(i&1, ble.Advert{Addr: uint64(i), RSSI: -60}, now)
+	}
+}
+
 // A link lost before Connect returned leaves no connection behind for SetConnParams to find.
 func TestDroppedDuringConnect(t *testing.T) {
 	p, a, _, _ := newTest(t, 3)
@@ -559,5 +632,40 @@ func TestScanSettingShowsFailedMember(t *testing.T) {
 	b.setStatus(ble.ScanStatus{State: ble.ScanRunning})
 	if got := p.ScanSetting(); got != "hci0: x scan (failed), hci1: y scan" {
 		t.Errorf("setting %q", got)
+	}
+}
+
+// holdStub is a stub that can also hold connection parameters.
+type holdStub struct {
+	*stub
+	holds []uint64 // guarded by stub.mu
+}
+
+func (s *holdStub) HoldConnParams(addr uint64, _ ble.ConnParams) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.holds = append(s.holds, addr)
+	return nil
+}
+
+// HoldConnParams goes to the member with the connection: a hold where it can, else one request.
+func TestHoldConnParamsRoutes(t *testing.T) {
+	a, b := newStub(0x1), &holdStub{stub: newStub(0x2)}
+	p := newPool([]Member{{"hci0", a}, {"hci1", b}}, 3, logx.Discard())
+	scanning(t, p)
+	b.advert(dev, -40)
+	a.advert(dev+1, -40)
+	p.Connect(dev, 0, ble.Events{})
+	p.Connect(dev+1, 0, ble.Events{})
+	for _, d := range []uint64{dev, dev + 1} {
+		if err := p.HoldConnParams(d, ble.ConnParams{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if len(b.holds) != 1 || b.holds[0] != dev || len(b.params) != 0 || len(a.params) != 1 || a.params[0] != dev+1 {
+		t.Errorf("A set %v; B held %v, set %v", a.params, b.holds, b.params)
+	}
+	if err := p.HoldConnParams(dev+2, ble.ConnParams{}); err == nil {
+		t.Error("no error for a device not connected")
 	}
 }

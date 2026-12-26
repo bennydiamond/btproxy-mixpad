@@ -52,3 +52,28 @@ func TestX25519MatchesStdlib(t *testing.T) {
 		}
 	}
 }
+
+// FuzzX25519 compares the key agreement with crypto/ecdh for any private key and any peer public key, which
+// comes from the client: low-order points, non-canonical encodings and a set top bit included.
+func FuzzX25519(f *testing.F) {
+	f.Add(seq(0x80), seq(0x40))
+	f.Add(seq(0x80), make([]byte, 32))
+	f.Add(seq(0x80), append([]byte{1}, make([]byte, 31)...))
+	f.Add(seq(0x80), bytes.Repeat([]byte{0xff}, 32))
+	f.Add(make([]byte, 32), append([]byte{9}, make([]byte, 31)...))
+	f.Fuzz(func(t *testing.T, scalar, point []byte) {
+		if len(scalar) != 32 || len(point) != 32 {
+			if _, err := x25519(scalar, point); err == nil {
+				t.Fatalf("%d-byte scalar and %d-byte point accepted", len(scalar), len(point))
+			}
+			return
+		}
+		got, err := x25519(scalar, point)
+		priv, _ := ecdh.X25519().NewPrivateKey(scalar)
+		pub, _ := ecdh.X25519().NewPublicKey(point)
+		want, werr := priv.ECDH(pub)
+		if (err == nil) != (werr == nil) || !bytes.Equal(got, want) {
+			t.Fatalf("x25519(%x, %x) = %x, %v; crypto/ecdh %x, %v", scalar, point, got, err, want, werr)
+		}
+	})
+}

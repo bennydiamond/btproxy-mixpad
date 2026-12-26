@@ -683,7 +683,7 @@ func TestCallbackOutsideLock(t *testing.T) {
 			once.Do(func() { close(entered) })
 		}
 		server.Lock()
-		server.Unlock()
+		defer server.Unlock()
 	})
 	bletest.WaitFor(t, "running", statusIs(a, ble.ScanRunning, ble.ScanActive))
 

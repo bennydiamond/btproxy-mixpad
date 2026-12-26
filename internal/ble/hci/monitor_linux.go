@@ -14,10 +14,12 @@ import (
 	"github.com/yuzi-co/btproxy/internal/ble"
 )
 
+// DevNone is HCI_DEV_NONE, the index of a socket bound to no controller.
+const DevNone = 0xffff
+
 const (
-	hciDevNone = 0xffff
-	rcvBuf     = 64 << 10 // kernel receive buffer; the default is several times larger
-	readWake   = holdFor  // Run wakes up at least this often to release held advertisements
+	rcvBuf   = 64 << 10 // kernel receive buffer; the default is several times larger
+	readWake = holdFor  // Run wakes up at least this often to release held advertisements
 )
 
 // Monitor is a read-only HCI monitor socket. It coexists with bluetoothd, which keeps driving the controller,
@@ -35,7 +37,7 @@ func Open(index uint16) (*Monitor, error) {
 	if err != nil {
 		return nil, fmt.Errorf("hci socket: %w", err)
 	}
-	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: hciDevNone, Channel: unix.HCI_CHANNEL_MONITOR}); err != nil {
+	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: DevNone, Channel: unix.HCI_CHANNEL_MONITOR}); err != nil {
 		unix.Close(fd)
 		return nil, fmt.Errorf("hci monitor: %w", err)
 	}

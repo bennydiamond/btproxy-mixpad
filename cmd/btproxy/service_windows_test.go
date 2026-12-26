@@ -7,6 +7,10 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
+
+	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/svc"
 )
 
 func TestServiceArgs(t *testing.T) {
@@ -121,4 +125,164 @@ func TestServiceCommandUnknown(t *testing.T) {
 	if _, err := serviceCommand("upgrade", a); err == nil || !strings.Contains(err.Error(), "install, update or uninstall") {
 		t.Errorf("serviceCommand(upgrade) = %v, want the commands listed", err)
 	}
+}
+
+// The elevated btproxy may run as another user, an administrator who answered the prompt: the tray's settings
+// file and user go on its command line, whatever the tray was started with.
+func TestSwitchArgs(t *testing.T) {
+	const sid = "S-1-5-21-1-2-3-1001"
+	p := filepath.Join(t.TempDir(), "a.json")
+	for _, c := range []struct {
+		cmd  string
+		in   []string
+		want []string
+	}{
+		{"install", []string{"-config", p}, []string{"-service", "install", "-service-user", sid, "-config", p}},
+		{"uninstall", []string{"-config=" + p, "-name", "pc", "-service-user", "S-1-5-18"},
+			[]string{"-service", "uninstall", "-service-user", sid, "-config", p, "-name=pc"}},
+		{"uninstall", []string{"-config", ""}, []string{"-service", "uninstall", "-service-user", sid, "-config", ""}},
+	} {
+		a, err := newApp(flag.NewFlagSet("btproxy", flag.ContinueOnError), c.in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := switchArgs(a, c.cmd, sid); !slices.Equal(got, c.want) {
+			t.Errorf("switchArgs(%s, %q) = %q, want %q", c.cmd, c.in, got, c.want)
+		}
+	}
+}
+
+// Install copies only a settings file: read as administrator, the path could lead to a file the user may not
+// read.
+func TestCopySettings(t *testing.T) {
+	dir := t.TempDir()
+	from, to := filepath.Join(dir, "from.json"), filepath.Join(dir, "to.json")
+	write := func(path, s string) {
+		if err := os.WriteFile(path, []byte(s), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(to, `{"name": "old"}`)
+	write(from, "secret, not settings")
+	if err := copySettings(from, to); err == nil {
+		t.Error("copySettings of a file that is not settings: want an error")
+	}
+	if m, err := loadConfig(to); err != nil || m["name"] != "old" {
+		t.Errorf("after a refused copy: %v %v, want the old settings", m, err)
+	}
+	write(from, `{"name": "new"}`)
+	if err := copySettings(from, to); err != nil {
+		t.Fatal(err)
+	}
+	if m, err := loadConfig(to); err != nil || m["name"] != "new" {
+		t.Errorf("after the copy: %v %v, want the new settings", m, err)
+	}
+	if err := copySettings(filepath.Join(dir, "missing.json"), to); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(to); !os.IsNotExist(err) {
+		t.Errorf("with no settings file the service's stays: %v", err)
+	}
+}
+
+// Uninstall gives the settings file it copies back to the -service-user, not to the elevated process's user.
+func TestSaveFileForUser(t *testing.T) {
+	const sid = "S-1-5-21-1-2-3-1001"
+	path := filepath.Join(t.TempDir(), "btproxy", "config.json")
+	user, err := windows.StringToSid(sid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := saveFile(path, []byte("{}\n"), user); err != nil {
+		t.Fatal(err)
+	}
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := sd.String(), "(A;;FA;;;"+sid+")(A;;FA;;;SY)"; !strings.HasPrefix(got, "D:P") || !strings.HasSuffix(got, want) {
+		t.Errorf("DACL %s, want it protected and ending in %s", got, want)
+	}
+}
+
+// A Stop while a restart is under way must leave the service stopped: exit code 1 would have the recovery
+// actions start it again.
+func TestServiceStopDuringRestart(t *testing.T) {
+	for _, stop := range []bool{false, true} {
+		a, err := newApp(flag.NewFlagSet("btproxy", flag.ContinueOnError), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		a.exit = func(string, bool) {}
+		a.stop("settings changed", true) // the restart, which serviceExit has not handed over yet
+		req, status := make(chan svc.ChangeRequest), make(chan svc.Status, 4)
+		type result struct {
+			specific bool
+			code     uint32
+		}
+		done := make(chan result)
+		go func() {
+			specific, code := (&service{a: a}).Execute(nil, req, status)
+			done <- result{specific, code}
+		}()
+		if stop {
+			req <- svc.ChangeRequest{Cmd: svc.Stop}
+		}
+		serviceStop <- true
+		want := result{true, 1}
+		if stop {
+			want = result{false, 0}
+		}
+		if got := <-done; got != want {
+			t.Errorf("restart, stop requested %v: Execute = %v, want %v", stop, got, want)
+		}
+	}
+}
+
+// The control tray turns the running service's status into its menu line; a blocked API port comes first,
+// since Home Assistant cannot reach the proxy at all.
+func TestServiceStatusLine(t *testing.T) {
+	for _, c := range []struct {
+		m    map[string]string
+		want string
+	}{
+		{map[string]string{"Home Assistant": "1 client connected", "Connections": "2", "Advertisements": "12.4/s",
+			"API port blocked": "none"},
+			"Service: 1 client, 2 connections, 12.4 adverts/s"},
+		{map[string]string{"Scanner": "failed (Bluetooth off or unavailable?)"}, "Service: Bluetooth error, scanning stopped"},
+		{map[string]string{"Scanner": "failed", "API port blocked": ":6053"},
+			"Service: API port blocked: :6053"},
+	} {
+		if got := serviceStatusLine(c.m); got != c.want {
+			t.Errorf("%v: %q, want %q", c.m, got, c.want)
+		}
+	}
+}
+
+// The proxy starts only once the service reports running. A start error that exited before that would leave
+// the service manager without a crash to recover from: the service stayed stopped for a day (#134).
+func TestServiceRunsAfterRunning(t *testing.T) {
+	a, err := newApp(flag.NewFlagSet("btproxy", flag.ContinueOnError), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, status := make(chan svc.ChangeRequest), make(chan svc.Status, 4)
+	reported := make(chan int, 1)
+	done := make(chan struct{})
+	go func() {
+		(&service{a: a, run: func() { reported <- len(status) }}).Execute(nil, req, status)
+		close(done)
+	}()
+	select {
+	case n := <-reported:
+		if n == 0 {
+			t.Error("the proxy started before the service reported running")
+		} else if st := <-status; st.State != svc.Running {
+			t.Errorf("first status %v", st.State)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the proxy did not start")
+	}
+	serviceStop <- false
+	<-done
 }

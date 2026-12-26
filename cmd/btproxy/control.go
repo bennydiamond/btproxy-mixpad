@@ -476,17 +476,6 @@ func (a *app) dispatchControl(req controlReq) controlResp {
 	}
 }
 
-func (a *app) firstAdapter() ble.Adapter {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	for _, n := range a.nodes {
-		if n.adapter != nil {
-			return n.adapter
-		}
-	}
-	return nil
-}
-
 func (a *app) scanControllers() []hciScanController {
 	a.mu.Lock()
 	defer a.mu.Unlock()

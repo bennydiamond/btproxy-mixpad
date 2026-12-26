@@ -16,5 +16,7 @@ version only.
   [Settings page](README.md#settings-page).
 - The proxy forwards radio traffic from anything in range. Devices and advertisements are untrusted input.
 - On OpenWrt, access to the LuCI page amounts to root: it sets a command and flags that btproxy runs with as root.
-- The Windows service runs as SYSTEM. The user who installed it may start and stop it and read its settings and
-  log; only administrators may change them. See [Windows service](README.md#windows-service).
+- The Windows service runs as SYSTEM. The user who installed it may start and stop it, read its settings and
+  log, and change its settings on the settings page, which the service opens for the tray with a token that user
+  can read. None of the settings the page can change is a path or a command. Only administrators may change the
+  service's program, its flags and its settings file directly. See [Windows service](README.md#windows-service).

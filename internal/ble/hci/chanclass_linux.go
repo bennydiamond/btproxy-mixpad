@@ -11,7 +11,6 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
-	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -19,11 +18,10 @@ import (
 )
 
 const (
-	evCmdComplete      = 0x0e
-	opLESetChannelMap  = 0x2014 // OGF 0x08 (LE), OCF 0x0014
-	statusUnknownCmd   = 0x01
-	statusUnsupported  = 0x11 // Unsupported Feature or Parameter Value
-	cmdCompleteTimeout = cmdStatusTimeout
+	evCmdComplete     = 0x0e
+	opLESetChannelMap = 0x2014 // OGF 0x08 (LE), OCF 0x0014
+	statusUnknownCmd  = 0x01
+	statusUnsupported = 0x11 // Unsupported Feature or Parameter Value
 )
 
 // ErrNoChannelClassification is returned when the controller does not have the command.
@@ -32,42 +30,23 @@ var ErrNoChannelClassification = errors.New("the controller does not support LE 
 // SetChannelClassification sends LE Set Host Channel Classification with m to the controller with the given index,
 // and waits for the controller's answer.
 func SetChannelClassification(index uint16, m ble.ChannelMap) error {
-	fd, err := unix.Socket(unix.AF_BLUETOOTH, unix.SOCK_RAW|unix.SOCK_CLOEXEC, unix.BTPROTO_HCI)
+	fd, err := openRaw(index)
 	if err != nil {
-		return fmt.Errorf("HCI socket: %w", err)
+		return err
 	}
 	defer unix.Close(fd)
-	if err := unix.Bind(fd, &unix.SockaddrHCI{Dev: index, Channel: unix.HCI_CHANNEL_RAW}); err != nil {
-		return fmt.Errorf("bind HCI socket: %w", err)
+	st, err := command(fd, cmdCompleteFilter(opLESetChannelMap), channelMapCmd(m), "LE Set Host Channel Classification",
+		func(b []byte) (byte, bool) { return cmdComplete(b, opLESetChannelMap) })
+	if err != nil {
+		return err
 	}
-	if err := unix.SetsockoptString(fd, unix.SOL_HCI, hciFilterOpt, string(cmdCompleteFilter(opLESetChannelMap))); err != nil {
-		return fmt.Errorf("HCI filter: %w", err)
+	switch st {
+	case 0:
+		return nil
+	case statusUnknownCmd, statusUnsupported:
+		return ErrNoChannelClassification
 	}
-	if _, err := unix.Write(fd, channelMapCmd(m)); err != nil {
-		if errors.Is(err, unix.EPERM) {
-			err = fmt.Errorf("%w (needs CAP_NET_RAW)", err)
-		}
-		return fmt.Errorf("send LE Set Host Channel Classification: %w", err)
-	}
-	buf := make([]byte, 260)
-	deadline := time.Now().Add(cmdCompleteTimeout)
-	for {
-		n, err := readUntil(fd, buf, deadline)
-		if err != nil {
-			return fmt.Errorf("waiting for the controller: %w", err)
-		}
-		st, ok := cmdComplete(buf[:n], opLESetChannelMap)
-		if !ok {
-			continue
-		}
-		switch st {
-		case 0:
-			return nil
-		case statusUnknownCmd, statusUnsupported:
-			return ErrNoChannelClassification
-		}
-		return fmt.Errorf("controller refused LE Set Host Channel Classification: HCI status %#02x", st)
-	}
+	return fmt.Errorf("controller refused LE Set Host Channel Classification: HCI status %#02x", st)
 }
 
 // cmdCompleteFilter is struct hci_ufilter for the Command Complete event of op, and Command Status, by which a

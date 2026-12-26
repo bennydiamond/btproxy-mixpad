@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"testing"
+	"time"
 
 	"github.com/yuzi-co/btproxy/internal/ble"
 	"github.com/yuzi-co/btproxy/internal/logx"
@@ -46,4 +47,24 @@ func TestConnUpdateNoConnection(t *testing.T) {
 		t.Fatal("no error")
 	}
 	t.Log(err)
+}
+
+// TestCommandSerialized checks that command waits for another command's answer before it sends.
+func TestCommandSerialized(t *testing.T) {
+	cmdMu.Lock()
+	done := make(chan error, 1)
+	go func() {
+		_, err := command(-1, hciFilter(), nil, "test", cmdStatus)
+		done <- err
+	}()
+	select {
+	case <-done:
+		cmdMu.Unlock()
+		t.Fatal("command ran while another held the lock")
+	case <-time.After(50 * time.Millisecond):
+	}
+	cmdMu.Unlock()
+	if err := <-done; err == nil {
+		t.Fatal("no error on a closed socket")
+	}
 }

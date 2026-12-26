@@ -120,8 +120,16 @@ func newTestServer(t *testing.T, a ble.Adapter, opts ...serverOption) (*Server, 
 	return s, l.Addr().String()
 }
 
-// startServer starts a server on adapter a and connects a plaintext client to it.
+// startServer starts a server on adapter a and connects a plaintext client to it that has sent Hello.
 func startServer(t *testing.T, a ble.Adapter, opts ...serverOption) *testClient {
+	t.Helper()
+	tc := dialServer(t, a, opts...)
+	tc.send(msgHelloRequest, nil)
+	return tc
+}
+
+// dialServer starts a server on adapter a and connects a client to it that has sent nothing.
+func dialServer(t *testing.T, a ble.Adapter, opts ...serverOption) *testClient {
 	t.Helper()
 	s, addr := newTestServer(t, a, opts...)
 	c, err := net.Dial("tcp", addr)
@@ -409,6 +417,44 @@ func TestWithdrawnConnectNotRecorded(t *testing.T) {
 	}
 }
 
+// TestWithdrawnConnectFailureNotReported withdraws a connect, connects the address again, and only then lets the
+// first connect fail. Its failure was reported by the disconnect: reporting it again would fail the second connect
+// in Home Assistant, and counting it would lower the success rate for a connect nobody wanted.
+func TestWithdrawnConnectFailureNotReported(t *testing.T) {
+	var calls atomic.Int32
+	entered := make(chan struct{}, 2)
+	release1, release2, failed := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	tc := startServer(t, testAdapter{connect: func(ble.Events) (ble.Conn, error) {
+		entered <- struct{}{}
+		if calls.Add(1) == 1 {
+			defer close(failed)
+			<-release1
+			return nil, errors.New("le-connection-abort-by-local")
+		}
+		<-release2
+		return &testConn{}, nil
+	}})
+	s := tc.s
+	tc.deviceRequest(reqConnectV3WithCache)
+	<-entered
+	tc.deviceRequest(reqDisconnect)
+	if r := tc.expect(msgBTDeviceConnectionResponse); fieldValue(r, 2) != 0 {
+		t.Fatalf("reported connected: %+v", r)
+	}
+	tc.deviceRequest(reqConnectV3WithCache)
+	<-entered
+	close(release1)
+	<-failed
+	time.Sleep(50 * time.Millisecond) // lets the first connect finish what follows the backend's return
+	close(release2)
+	if r := tc.expect(msgBTDeviceConnectionResponse); fieldValue(r, 2) != 1 {
+		t.Fatalf("second connect got %+v, want connected: the withdrawn connect's failure was reported", r)
+	}
+	if v, ok := s.connSuccessRate(); !ok || v != 100 {
+		t.Errorf("success rate %v (known %v), want 100: the withdrawn failure was counted", v, ok)
+	}
+}
+
 // svcConn is a testConn with one service, the battery service, for GetServices.
 type svcConn struct{ *testConn }
 
@@ -419,7 +465,7 @@ func (svcConn) Services() ([]ble.Service, error) {
 // TestHelloVersionKept sends a second Hello with an older API version: it is answered, as ESPHome answers
 // it, but the version from the first one stays, so the GATT worker never sees it change.
 func TestHelloVersionKept(t *testing.T) {
-	tc := startServer(t, testAdapter{connect: func(ble.Events) (ble.Conn, error) {
+	tc := dialServer(t, testAdapter{connect: func(ble.Events) (ble.Conn, error) {
 		return svcConn{&testConn{}}, nil
 	}})
 	hello := func(minor uint64) {
@@ -484,4 +530,57 @@ func TestConnectWithdrawn(t *testing.T) {
 	if !<-answer {
 		t.Error("not withdrawn after a disconnect request")
 	}
+}
+
+// TestBTMAC reports the configured Bluetooth address instead of the adapter's, which may have none: Home
+// Assistant tells proxies apart by it.
+func TestBTMAC(t *testing.T) {
+	str := func(fs []field, num int) string {
+		for _, f := range fs {
+			if int(f.num) == num {
+				return string(f.data)
+			}
+		}
+		return ""
+	}
+	for _, tt := range []struct {
+		btMAC uint64
+		want  string
+	}{{0, ble.FormatMAC(1)}, {0xAABBCCDDEEFF, "AA:BB:CC:DD:EE:FF"}} {
+		tc := startServer(t, testAdapter{}, withConfig(Config{BTMAC: tt.btMAC}))
+		tc.send(msgDeviceInfoRequest, nil)
+		if got := str(tc.expect(msgDeviceInfoResponse), 18); got != tt.want {
+			t.Errorf("BTMAC %#x: device info reports %q, want %q", tt.btMAC, got, tt.want)
+		}
+		tc.send(msgDeviceCapabilitiesRequest, nil)
+		caps, err := fields(tc.expect(msgDeviceCapabilitiesResponse)[0].data)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := str(caps, 2); got != tt.want {
+			t.Errorf("BTMAC %#x: capabilities report %q, want %q", tt.btMAC, got, tt.want)
+		}
+	}
+}
+
+// A client gets Bluetooth messages sent to the clients only once it has sent Hello, as with ESPHome. Before
+// Hello it may only ping; anything else closes it.
+func TestBeforeHello(t *testing.T) {
+	tc := dialServer(t, testAdapter{})
+	waitFor(t, "the client", func() bool { return clientCount(tc.s) == 1 })
+	tc.s.broadcast(msgBTGATTNotifyDataResponse, encAddrHandleData(testAddr, 1, []byte{1}))
+	tc.send(msgPingRequest, nil)
+	tc.c.SetReadDeadline(time.Now().Add(5 * time.Second))
+	if f, err := ReadFrame(tc.r); err != nil || f.Type != msgPingResponse {
+		t.Fatalf("got message %d, %v; want PingResponse", f.Type, err)
+	}
+	tc.send(msgDeviceInfoRequest, nil)
+	if f, err := ReadFrame(tc.r); err == nil {
+		t.Fatalf("got message %d, want the connection closed", f.Type)
+	}
+
+	tc = startServer(t, testAdapter{})
+	tc.expect(msgHelloResponse)
+	tc.s.broadcast(msgBTGATTNotifyDataResponse, encAddrHandleData(testAddr, 1, []byte{1}))
+	tc.expect(msgBTGATTNotifyDataResponse)
 }

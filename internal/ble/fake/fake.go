@@ -56,6 +56,7 @@ type Adapter struct {
 	scanning bool
 	conns    map[*conn]bool
 	bonds    map[uint64]bool
+	live     *conn // the latest connection to FakeAddr, for Unpair and SetConnParams
 }
 
 func (a *Adapter) MAC() uint64 {
@@ -172,14 +173,12 @@ func (a *Adapter) Connect(addr uint64, _ uint32, ev ble.Events) (ble.Conn, error
 	if c.every == 0 {
 		c.every = time.Second
 	}
-	live.Lock()
-	live.conn = c
-	live.Unlock()
 	a.mu.Lock()
 	if a.conns == nil {
 		a.conns = map[*conn]bool{}
 	}
 	a.conns[c] = true
+	a.live = c
 	a.mu.Unlock()
 	return c, nil
 }
@@ -206,10 +205,10 @@ func (a *Adapter) Unpair(addr uint64) error {
 	if addr != FakeAddr {
 		return nil
 	}
-	live.Lock()
-	c := live.conn
-	live.conn = nil
-	live.Unlock()
+	a.mu.Lock()
+	c := a.live
+	a.live = nil
+	a.mu.Unlock()
 	if c != nil {
 		c.Disconnect()
 	}
@@ -220,10 +219,10 @@ var _ ble.ConnParamsSetter = (*Adapter)(nil)
 
 // SetConnParams accepts parameters within the ranges of the Bluetooth Core spec for a live connection to
 // FakeAddr, and refuses others as a controller would.
-func (*Adapter) SetConnParams(addr uint64, p ble.ConnParams) error {
-	live.Lock()
-	c := live.conn
-	live.Unlock()
+func (a *Adapter) SetConnParams(addr uint64, p ble.ConnParams) error {
+	a.mu.Lock()
+	c := a.live
+	a.mu.Unlock()
 	if addr != FakeAddr || c == nil {
 		return ble.ErrNotConnected
 	}
@@ -237,12 +236,6 @@ func (*Adapter) SetConnParams(addr uint64, p ble.ConnParams) error {
 		return errors.New("invalid connection parameters")
 	}
 	return nil
-}
-
-// live is the latest connection to FakeAddr, for Unpair and SetConnParams.
-var live struct {
-	sync.Mutex
-	conn *conn
 }
 
 type conn struct {
@@ -337,7 +330,9 @@ func (c *conn) notifyLoop(stop chan struct{}, every time.Duration) {
 			return
 		case <-t.C:
 		}
-		select { // a tick that came with the stop
+		select { // a tick that came with the stop or the disconnect
+		case <-c.done:
+			return
 		case <-stop:
 			return
 		default:
@@ -365,11 +360,15 @@ func (c *conn) Pair() error {
 
 func (c *conn) Disconnect() error {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if c.closed {
+		c.mu.Unlock()
 		return ble.ErrNotConnected
 	}
 	c.closed = true
 	close(c.done)
+	c.mu.Unlock()
+	c.a.mu.Lock()
+	delete(c.a.conns, c)
+	c.a.mu.Unlock()
 	return nil
 }

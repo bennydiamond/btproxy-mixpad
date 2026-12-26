@@ -59,8 +59,14 @@ func newTestServer(t *testing.T, opt Options) (*Server, *fakeApp, string) {
 
 var noRedirect = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
+// testToken signs the tests in: do sends it as the session cookie unless the request has a cookie of its own.
+const testToken = "test-token"
+
 func do(t *testing.T, req *http.Request) (*http.Response, string) {
 	t.Helper()
+	if req.Header.Get("Cookie") == "" {
+		req.Header.Set("Cookie", cookieName+"="+testToken)
+	}
 	resp, err := noRedirect.Do(req)
 	if err != nil {
 		t.Fatal(err)
@@ -111,6 +117,47 @@ func TestBasicAuth(t *testing.T) {
 	}
 }
 
+// Wrong passwords used to be held back for a second inside a connection slot, so a few parallel guesses closed
+// everyone else's connections. Now the wait gives up the slot, and an address with guesses waiting is refused
+// before its password is checked.
+func TestWrongPasswordsKeepSlotsFree(t *testing.T) {
+	_, _, base := newTestServer(t, Options{Password: "pw"})
+	var wg sync.WaitGroup
+	codes := make(chan int, 2*defaultLimits.conns)
+	for range 2 * defaultLimits.conns {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			req, _ := http.NewRequest("GET", base+"/", nil)
+			req.SetBasicAuth("", "nope")
+			if resp, err := noRedirect.Do(req); err == nil {
+				resp.Body.Close()
+				codes <- resp.StatusCode
+			}
+		}()
+	}
+	time.Sleep(200 * time.Millisecond) // the guesses are in, the first ones waiting
+	start := time.Now()
+	if r, _ := get(t, base+"/", nil); r.StatusCode != 401 {
+		t.Fatalf("request during the guesses: %d", r.StatusCode)
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Errorf("request during the guesses answered after %v: the guesses hold the slots", d)
+	}
+	wg.Wait()
+	close(codes)
+	n := map[int]int{}
+	for c := range codes {
+		n[c]++
+	}
+	if n[401] > maxGuessesPerHost || n[429] == 0 {
+		t.Errorf("answers %v, want at most %d wrong-password answers and the rest refused", n, maxGuessesPerHost)
+	}
+	if r, _ := get(t, base+"/", func(q *http.Request) { q.SetBasicAuth("", "pw") }); r.StatusCode != 200 {
+		t.Fatalf("right password once the guesses are answered: %d", r.StatusCode)
+	}
+}
+
 func TestTokenLogin(t *testing.T) {
 	_, _, base := newTestServer(t, Options{Token: "abc123"})
 	if r, _ := get(t, base+"/", nil); r.StatusCode != 403 {
@@ -136,9 +183,18 @@ func TestTokenLogin(t *testing.T) {
 	}
 }
 
+// Without a password or token every request is refused.
+func TestNoAuth(t *testing.T) {
+	s := New(&fakeApp{}, Options{})
+	r := s.handle(&Request{Method: "GET", Path: "/", Header: map[string]string{"host": "127.0.0.1"}})
+	if r == nil || r.Status != 403 {
+		t.Fatalf("got %+v", r)
+	}
+}
+
 // Without a password, only loopback host names are served (DNS rebinding).
 func TestHostCheck(t *testing.T) {
-	_, _, base := newTestServer(t, Options{})
+	_, _, base := newTestServer(t, Options{Token: testToken})
 	for host, want := range map[string]int{"evil.example:80": 403, "localhost:1": 200, "[::1]:5": 200, "127.0.0.2": 200, "10.0.0.1:80": 403} {
 		if r, _ := get(t, base+"/status.json", func(q *http.Request) { q.Host = host }); r.StatusCode != want {
 			t.Errorf("host %s: %d, want %d", host, r.StatusCode, want)
@@ -149,7 +205,7 @@ func TestHostCheck(t *testing.T) {
 // An empty secret field keeps the stored value, the checkbox removes it, and a failed save never shows it.
 func TestSaveSecret(t *testing.T) {
 	const stored = `a"b<c>`
-	_, app, base := newTestServer(t, Options{})
+	_, app, base := newTestServer(t, Options{Token: testToken})
 	_, page := get(t, base+"/", nil)
 	csrf := csrfRE.FindStringSubmatch(page)[1]
 	for _, c := range []struct {
@@ -189,7 +245,7 @@ func TestSaveSecret(t *testing.T) {
 }
 
 func TestSave(t *testing.T) {
-	_, app, base := newTestServer(t, Options{})
+	_, app, base := newTestServer(t, Options{Token: testToken})
 	_, page := get(t, base+"/", nil)
 	if strings.Contains(page, `a&#34;b&lt;c&gt;`) || strings.Contains(page, `a"b<c>`) {
 		t.Errorf("stored secret sent to the browser:\n%s", page)
@@ -256,7 +312,7 @@ func TestSave(t *testing.T) {
 }
 
 func TestStatusJSON(t *testing.T) {
-	_, _, base := newTestServer(t, Options{})
+	_, _, base := newTestServer(t, Options{Token: testToken})
 	r, body := get(t, base+"/status.json", nil)
 	var m map[string]string
 	err := json.Unmarshal([]byte(body), &m)

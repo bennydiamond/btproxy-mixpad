@@ -126,14 +126,12 @@ func buildGATT(dev dbus.ObjectPath, objs map[dbus.ObjectPath]map[string]map[stri
 	}
 	for _, ce := range chars {
 		if s := svcs[ce.svc]; s != nil {
-			sortDescs(ce.ch.Descriptors)
 			s.Characteristics = append(s.Characteristics, ce.ch)
 		}
 	}
 	for _, s := range svcs {
-		sortChars(s.Characteristics)
 		db.services = append(db.services, *s)
 	}
-	sortServices(db.services)
+	ble.SortServices(db.services)
 	return db
 }

@@ -90,7 +90,8 @@ func (a *app) saveStatus() error {
 	if a.statusPath == "" {
 		return nil
 	}
-	// Renamed into place, so a reader never sees half a file.
+	// Renamed into place, so a reader never sees half a file. Not synced: it is rewritten every few seconds,
+	// and kept in RAM on OpenWrt.
 	tmp, err := os.CreateTemp(filepath.Dir(a.statusPath), ".btproxy-status-*")
 	if err != nil {
 		return err
