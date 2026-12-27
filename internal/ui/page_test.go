@@ -158,6 +158,30 @@ func TestWrongPasswordsKeepSlotsFree(t *testing.T) {
 	}
 }
 
+// Guesses checked at the same moment must not all find a free place before the first is counted.
+func TestParallelGuessesAreCounted(t *testing.T) {
+	for range 200 {
+		s := New(nil, Options{Password: "pw"})
+		const guesses = 32
+		start := make(chan struct{})
+		codes := make(chan int, guesses)
+		for range guesses {
+			go func() {
+				<-start
+				codes <- s.authorize(&Request{Remote: "192.0.2.1", Header: map[string]string{"authorization": "Basic Om5vcGU="}}).Status
+			}()
+		}
+		close(start)
+		n := map[int]int{}
+		for range guesses {
+			n[<-codes]++
+		}
+		if n[401] != maxGuessesPerHost || n[429] != guesses-maxGuessesPerHost {
+			t.Fatalf("answers %v, want %d wrong-password answers and the rest refused", n, maxGuessesPerHost)
+		}
+	}
+}
+
 func TestTokenLogin(t *testing.T) {
 	_, _, base := newTestServer(t, Options{Token: "abc123"})
 	if r, _ := get(t, base+"/", nil); r.StatusCode != 403 {

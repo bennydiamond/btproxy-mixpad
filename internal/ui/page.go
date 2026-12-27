@@ -172,16 +172,19 @@ func (s *Server) authorize(r *Request) *Response {
 	switch {
 	case s.opt.Password != "":
 		user, pass, ok := basicAuth(r.Header["authorization"])
-		if ok && !s.mayGuess(r.Remote) {
-			return text(429, "too many wrong passwords: try again in a moment")
-		}
-		if ok && equal(pass, s.opt.Password) {
-			return nil
+		var done func()
+		if ok {
+			var right, refused bool
+			if right, refused, done = s.checkPassword(r.Remote, pass); refused {
+				return text(429, "too many wrong passwords: try again in a moment")
+			} else if right {
+				return nil
+			}
 		}
 		resp := text(401, "password required", `WWW-Authenticate: Basic realm="btproxy", charset="UTF-8"`)
 		if ok {
 			s.opt.Log.Warn("ui: wrong password", "user", user, "from", r.Remote)
-			resp.Delay, resp.done = guessDelay, s.guessed(r.Remote)
+			resp.Delay, resp.done = guessDelay, done
 		}
 		return resp
 	case s.opt.Token != "":
@@ -193,24 +196,24 @@ func (s *Server) authorize(r *Request) *Response {
 	return text(403, "the settings page has no password")
 }
 
-// mayGuess tells whether a password from host may be checked now: not while it, or everyone together, has
-// too many wrong answers held back.
-func (s *Server) mayGuess(host string) bool {
+// checkPassword checks a password from host, unless host, or everyone together, has too many wrong answers held
+// back: then it is refused. A wrong one counts as held back until done runs. All under one lock, so that passwords
+// sent at the same moment cannot share the last free place.
+func (s *Server) checkPassword(host, pass string) (right, refused bool, done func()) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.guessing[host] < maxGuessesPerHost && s.guessN < maxGuesses
-}
-
-// guessed counts a wrong answer held back for host, until the returned func runs.
-func (s *Server) guessed(host string) func() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+	if s.guessing[host] >= maxGuessesPerHost || s.guessN >= maxGuesses {
+		return false, true, nil
+	}
+	if equal(pass, s.opt.Password) {
+		return true, false, nil
+	}
 	if s.guessing == nil {
 		s.guessing = map[string]int{}
 	}
 	s.guessing[host]++
 	s.guessN++
-	return func() {
+	return false, false, func() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		if s.guessing[host]--; s.guessing[host] <= 0 {
